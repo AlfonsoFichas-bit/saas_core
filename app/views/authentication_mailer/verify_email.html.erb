@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta content="text/html; charset=UTF-8" http-equiv="Content-Type" />
+    <style>
+      body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+      .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+      .button { display: inline-block; padding: 12px 24px; background-color: #2563eb; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; }
+      .footer { margin-top: 30px; font-size: 12px; color: #666; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <h2>Verifica tu dirección de correo electrónico</h2>
+      <p>Hola <%= @user.email %>,</p>
+      <p>Gracias por registrarte en nuestra plataforma. Para completar tu registro, verifica tu dirección de correo electrónico haciendo clic en el siguiente botón:</p>
+      <p style="text-align: center; margin: 30px 0;">
+        <a href="<%= @verification_url %>" class="button">Verificar mi correo electrónico</a>
+      </p>
+      <p>Este enlace expira en 72 horas.</p>
+      <p>Si no solicitaste este registro, ignora este mensaje.</p>
+      <div class="footer">
+        <p>Saludos,<br>El equipo de <%= default_url_options[:host] %></p>
+      </div>
+    </div>
+  </body>
+</html>

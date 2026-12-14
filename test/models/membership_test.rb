@@ -1,0 +1,59 @@
+require "test_helper"
+
+class MembershipTest < ActiveSupport::TestCase
+  test "debe guardar membresía con rol y estado válidos" do
+    membership = build(:membership)
+    assert membership.save
+  end
+
+  test "rol debe ser uno de los permitidos" do
+    membership = build(:membership, role: "superadmin")
+    assert_not membership.save
+    assert_includes membership.errors[:role], "is not included in the list"
+  end
+
+  test "estado debe ser activo o suspendido" do
+    membership = build(:membership, state: "eliminado")
+    assert_not membership.save
+    assert_includes membership.errors[:state], "is not included in the list"
+  end
+
+  test "no permite dos membresías activas del mismo usuario en la misma organización" do
+    user = create(:user)
+    org = create(:organization)
+    create(:membership, user: user, organization: org, state: "active")
+
+    assert_raises ActiveRecord::RecordNotUnique do
+      create(:membership, user: user, organization: org, state: "active")
+    end
+  end
+
+  test "owner? devuelve true para rol owner" do
+    membership = build(:membership, role: "owner")
+    assert membership.owner?
+  end
+
+  test "owner? devuelve false para rol member" do
+    membership = build(:membership, role: "member")
+    assert_not membership.owner?
+  end
+
+  test "admin? devuelve true para owner y admin" do
+    assert build(:membership, role: "owner").admin?
+    assert build(:membership, role: "admin").admin?
+    assert_not build(:membership, role: "member").admin?
+  end
+
+  test "can_manage? permite a owner gestionar member" do
+    org = create(:organization)
+    owner_membership = create(:membership, organization: org, role: "owner", state: "active")
+    member_membership = create(:membership, organization: org, role: "member", state: "active")
+
+    assert owner_membership.can_manage?(member_membership)
+  end
+
+  test "can_manage? no permite a un miembro gestionarse a sí mismo" do
+    membership = create(:membership, role: "owner", state: "active")
+    assert_not membership.can_manage?(membership)
+  end
+end

@@ -1,0 +1,14 @@
+Hola <%= @user.email %>,
+
+Tu cuenta ha sido bloqueada debido a múltiples intentos fallidos de inicio de sesión.
+
+Para desbloquear tu cuenta, haz clic en el siguiente enlace:
+
+<%= @unlock_url %>
+
+Este enlace expira en 24 horas.
+
+Si no solicitaste el desbloqueo, contacta con soporte inmediatamente.
+
+Saludos,
+El equipo de <%= default_url_options[:host] %>

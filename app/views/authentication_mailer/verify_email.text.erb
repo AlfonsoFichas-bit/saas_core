@@ -1,0 +1,12 @@
+Hola <%= @user.email %>,
+
+Gracias por registrarte en nuestra plataforma. Para completar tu registro, verifica tu dirección de correo electrónico haciendo clic en el siguiente enlace:
+
+<%= @verification_url %>
+
+Este enlace expira en 72 horas.
+
+Si no solicitaste este registro, ignora este mensaje.
+
+Saludos,
+El equipo de <%= default_url_options[:host] %>

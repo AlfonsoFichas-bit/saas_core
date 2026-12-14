@@ -1,0 +1,14 @@
+Hola <%= @user.email %>,
+
+Has solicitado reenviar el enlace de verificación de correo electrónico.
+
+Para verificar tu dirección, haz clic en el siguiente enlace:
+
+<%= @verification_url %>
+
+Este enlace expira en 72 horas.
+
+Si no solicitaste este reenvío, ignora este mensaje.
+
+Saludos,
+El equipo de <%= default_url_options[:host] %>
