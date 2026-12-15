@@ -1,6 +1,21 @@
 # frozen_string_literal: true
 
+require "jwt"
+
 class Rack::Attack
+  def self.user_id_from_jwt(req)
+    header = req.get_header("HTTP_AUTHORIZATION")
+    return nil if header.nil? || !header.start_with?("Bearer ")
+
+    token = header.split(" ", 2).last
+    return nil if token.blank?
+
+    payload = JWT.decode(token, RodauthConfig::JWT_SECRET_KEY, true, algorithm: "HS256").first
+    payload["sub"]
+  rescue JWT::DecodeError
+    nil
+  end
+
   # Auth endpoints - strict per-IP throttling
   throttle("auth/login", limit: ENV.fetch("RATE_LIMIT_LOGIN_PER_MINUTE", 5).to_i, period: 1.minute) do |req|
     req.ip if req.path == "/auth/login" && req.post?
@@ -18,13 +33,25 @@ class Rack::Attack
     req.ip if req.path == "/auth/forgot_password" && req.post?
   end
 
-  # Per-user authenticated limits (checked via JWT token)
+  throttle("auth/reset_password", limit: ENV.fetch("RATE_LIMIT_FORGOT_PASSWORD_PER_HOUR", 5).to_i, period: 1.hour) do |req|
+    req.ip if req.path == "/auth/reset_password" && req.post?
+  end
+
+  throttle("auth/unlock_account", limit: 5, period: 1.hour) do |req|
+    req.ip if req.path == "/auth/unlock_account" && req.post?
+  end
+
+  throttle("auth/resend_verification", limit: 3, period: 1.hour) do |req|
+    req.ip if req.path == "/auth/resend_verification" && req.post?
+  end
+
+  # Per-user authenticated limits (extracted directly from verified JWT before Rails runs)
   throttle("user/password_change", limit: 5, period: 1.hour) do |req|
-    req.env["current_user"]&.id if req.path == "/auth/password" && req.patch?
+    user_id_from_jwt(req) if req.path == "/auth/password" && req.patch?
   end
 
   throttle("user/invitation", limit: 10, period: 1.hour) do |req|
-    req.env["current_user"]&.id if req.path =~ %r{/invitations} && req.post?
+    user_id_from_jwt(req) if req.path.match?(%r{\A/organizations/\d+/invitations\z}) && req.post?
   end
 
   # Standard rate limit headers
@@ -32,9 +59,11 @@ class Rack::Attack
     match_data = env["rack.attack.match_data"]
     retry_after = match_data[:period] if match_data
 
-    [429,
-     { "Content-Type" => "application/json", "Retry-After" => retry_after.to_s },
-     [{ error: "Rate limit exceeded" }.to_json]]
+    [
+      429,
+      { "Content-Type" => "application/json", "Retry-After" => retry_after.to_s },
+      [{ error: "Rate limit exceeded" }.to_json]
+    ]
   end
 end
 
@@ -46,18 +75,13 @@ ActiveSupport::Notifications.subscribe("throttle.rack_attack") do |*args|
   payload = event.payload
   req = payload[:req]
 
-  return unless req
+  next unless req
 
-  user = nil
-  organization = nil
+  user_id = req.env["current_user"]&.id || Rack::Attack.user_id_from_jwt(req)
+  user = user_id ? User.find_by(id: user_id) : nil
+  organization = user&.memberships&.active&.joins(:organization)&.merge(Organization.active)&.order(:created_at)&.first&.organization
 
-  # Try to get current user from env (set by ApplicationController)
-  if req.env["current_user"]
-    user = req.env["current_user"]
-    organization = user.memberships.active.first&.organization
-  end
-
-  AuditLog.create!(
+  AuditLog.log!(
     actor: user,
     organization: organization,
     action: "rate_limit_exceeded",
@@ -65,7 +89,7 @@ ActiveSupport::Notifications.subscribe("throttle.rack_attack") do |*args|
       resource_type: "Request",
       endpoint: req.path,
       ip: req.ip,
-      limit_type: payload[:discriminator],
+      limit_type: payload[:discriminator]
     }
   )
 rescue => e

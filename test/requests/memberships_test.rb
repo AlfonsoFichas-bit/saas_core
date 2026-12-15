@@ -176,4 +176,36 @@ class MembershipsTest < ActionDispatch::IntegrationTest
     post transfer_ownership_organization_path(org), params: { new_owner_id: miembro.id }, as: :json, headers: auth_headers
     assert_response :unprocessable_entity
   end
+
+  test "admin no puede promover a un miembro a owner" do
+    org = create(:organization)
+    admin = create(:user, email: "admin-esc@ejemplo.com", password: "TestPassword123!", email_verified: true)
+    create(:membership, user: admin, organization: org, role: "admin", state: "active")
+    miembro = create(:user, email: "miembro-esc@ejemplo.com", password: "TestPassword123!", email_verified: true)
+    membresia = create(:membership, user: miembro, organization: org, role: "member", state: "active")
+
+    post auth_login_path, params: { email: admin.email, password: "TestPassword123!" }, as: :json
+    @auth_token = response.parsed_body["access_token"]
+
+    patch organization_membership_path(org, membresia), params: { role: "owner" }, as: :json, headers: auth_headers
+    assert_response :forbidden
+    assert_equal "member", membresia.reload.role
+  end
+
+  test "owner único puede gestionar admin y viewer" do
+    org = create(:organization)
+    login_as_owner(org)
+    admin = create(:user, email: "admin-gest@ejemplo.com", password: "TestPassword123!", email_verified: true)
+    membresia_admin = create(:membership, user: admin, organization: org, role: "admin", state: "active")
+    viewer = create(:user, email: "viewer-gest@ejemplo.com", password: "TestPassword123!", email_verified: true)
+    membresia_viewer = create(:membership, user: viewer, organization: org, role: "viewer", state: "active")
+
+    patch organization_membership_path(org, membresia_admin), params: { role: "member" }, as: :json, headers: auth_headers
+    assert_response :success
+    assert_equal "member", membresia_admin.reload.role
+
+    patch organization_membership_path(org, membresia_viewer), params: { role: "member" }, as: :json, headers: auth_headers
+    assert_response :success
+    assert_equal "member", membresia_viewer.reload.role
+  end
 end

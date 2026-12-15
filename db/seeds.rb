@@ -1,12 +1,10 @@
-# This file should ensure the existence of records required to run the application in every environment (production,
-# development, test). The code here should be idempotent so that it can be executed at any point in every environment.
-# The data can then be loaded with the bin/rails db:seed command (or created alongside the database with db:setup).
-#
-# Example:
-#
-#   ["Action", "Comedy", "Drama", "Horror"].each do |genre_name|
-#     MovieGenre.find_or_create_by!(name: genre_name)
-#   end
+# frozen_string_literal: true
+
+# Seeds de desarrollo — bloqueados fuera de desarrollo para evitar cuentas por defecto en producción.
+unless Rails.env.development? || ENV["ALLOW_DEV_SEEDS"] == "true"
+  puts "Saltando seeds de desarrollo en entorno #{Rails.env}."
+  return
+end
 
 # --- Usuarios de desarrollo ---
 admin = User.find_or_create_by!(email: "admin@example.com") do |u|
@@ -48,21 +46,11 @@ Membership.find_or_create_by!(user: admin, organization: org2) do |m|
   m.state = "active"
 end
 
-# --- Configuración por organización (defaults) ---
-OrganizationSetting::CATALOG.each do |key, config|
-  org1.settings.find_or_create_by!(key: key) do |s|
-    s.value = config[:default].respond_to?(:call) ? config[:default].call(org1) : config[:default]
-    s.value_type = config[:type]
-  end
-
-  org2.settings.find_or_create_by!(key: key) do |s|
-    s.value = config[:default].respond_to?(:call) ? config[:default].call(org2) : config[:default]
-    s.value_type = config[:type]
+# --- Configuración por organización (defaults del catálogo) ---
+[org1, org2].each do |org|
+  OrganizationSetting::CATALOG.each_key do |key|
+    OrganizationSetting.get(org, key)
   end
 end
 
-puts "Seeds cargados:"
-puts "  - Admin: admin@example.com / AdminPassword123! (owner, org: Mi Empresa)"
-puts "  - Miembro: miembro@example.com / MiembroPassword123! (member, org: Mi Empresa)"
-puts "  - Org 1: Mi Empresa (mi-empresa)"
-puts "  - Org 2: Otra Organización (otra-org)"
+puts "Seeds de desarrollo cargados (admin@example.com / miembro@example.com)."

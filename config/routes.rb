@@ -16,6 +16,7 @@ Rails.application.routes.draw do
     post "register", to: "registrations#create"
     post "forgot_password", to: "passwords#forgot"
     post "reset_password", to: "passwords#reset"
+    patch "password", to: "passwords#update"
     post "verify_email", to: "verifications#verify", as: :verify_email
     post "resend_verification", to: "verifications#resend"
     post "unlock_account", to: "unlocks#unlock"

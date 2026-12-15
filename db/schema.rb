@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_11_020532) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_14_000001) do
   create_table "audit_logs", force: :cascade do |t|
     t.integer "actor_id"
     t.integer "organization_id"
@@ -110,6 +110,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020532) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["jti"], name: "index_refresh_tokens_on_jti", unique: true
+    t.index ["token_digest"], name: "index_refresh_tokens_on_token_digest", unique: true
     t.index ["user_id", "revoked_at"], name: "index_refresh_tokens_on_user_id_and_revoked_at"
     t.index ["user_id"], name: "index_refresh_tokens_on_user_id"
   end
@@ -130,6 +131,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_11_020532) do
     t.datetime "unlock_sent_at"
     t.datetime "last_password_change_at"
     t.index ["email"], name: "index_users_on_email", unique: true
+    t.index ["email_verification_token"], name: "index_users_on_email_verification_token", unique: true
+    t.index ["password_reset_token"], name: "index_users_on_password_reset_token", unique: true
+    t.index ["unlock_token"], name: "index_users_on_unlock_token", unique: true
   end
 
   add_foreign_key "audit_logs", "organizations"

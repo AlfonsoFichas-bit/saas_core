@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 class AuthenticationMailer < ApplicationMailer
   default from: ENV.fetch("DEFAULT_FROM_EMAIL", "no-reply@example.com")
 
@@ -5,7 +7,7 @@ class AuthenticationMailer < ApplicationMailer
   def verify_email(user:, token:)
     @user = user
     @token = token
-    @verification_url = "#{default_url_options[:host]}/auth/verify_email?token=#{token}"
+    @verification_url = "#{frontend_base_url}/auth/verify-email?verification_token=#{ERB::Util.url_encode(token)}"
 
     mail(
       to: user.email,
@@ -17,7 +19,7 @@ class AuthenticationMailer < ApplicationMailer
   def resend_verification(user:, token:)
     @user = user
     @token = token
-    @verification_url = "#{default_url_options[:host]}/auth/verify_email?token=#{token}"
+    @verification_url = "#{frontend_base_url}/auth/verify-email?verification_token=#{ERB::Util.url_encode(token)}"
 
     mail(
       to: user.email,
@@ -29,7 +31,7 @@ class AuthenticationMailer < ApplicationMailer
   def reset_password(user:, token:)
     @user = user
     @token = token
-    @reset_url = "#{default_url_options[:host]}/auth/reset_password?token=#{token}"
+    @reset_url = "#{frontend_base_url}/auth/reset-password?reset_token=#{ERB::Util.url_encode(token)}"
 
     mail(
       to: user.email,
@@ -41,11 +43,17 @@ class AuthenticationMailer < ApplicationMailer
   def unlock_account(user:, token:)
     @user = user
     @token = token
-    @unlock_url = "#{default_url_options[:host]}/auth/unlock_account?token=#{token}"
+    @unlock_url = "#{frontend_base_url}/auth/unlock-account?unlock_token=#{ERB::Util.url_encode(token)}"
 
     mail(
       to: user.email,
       subject: "Desbloquea tu cuenta"
     )
+  end
+
+  private
+
+  def frontend_base_url
+    ENV.fetch("FRONTEND_URL") { default_url_options[:host].to_s }
   end
 end

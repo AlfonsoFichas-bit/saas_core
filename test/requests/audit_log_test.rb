@@ -112,7 +112,7 @@ class AuditoriaRequestTest < ActionDispatch::IntegrationTest
     @auth_token = response.parsed_body["access_token"]
     assert_response :success
 
-    post accept_invitation_path(token: invitacion.token), headers: auth_headers, as: :json
+    post accept_invitation_path(token: invitacion.raw_token), headers: auth_headers, as: :json
     assert_response :success
 
     log = AuditLog.where(action: "aceptar_invitacion", organization: org).last

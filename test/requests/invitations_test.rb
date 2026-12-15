@@ -85,7 +85,7 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     @auth_token = response.parsed_body["access_token"]
     assert_response :success
 
-    post accept_invitation_path(token: invitacion.token), headers: auth_headers, as: :json
+    post accept_invitation_path(token: invitacion.raw_token), headers: auth_headers, as: :json
     assert_response :success
     assert_equal "invitación aceptada", response.parsed_body["message"]
     assert_equal "member", response.parsed_body["role"]
@@ -109,7 +109,7 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     @auth_token = response.parsed_body["access_token"]
     assert_response :success
 
-    post accept_invitation_path(token: invitacion.token), headers: auth_headers, as: :json
+    post accept_invitation_path(token: invitacion.raw_token), headers: auth_headers, as: :json
     assert_response :unprocessable_entity
     assert_equal "invitación expirada", response.parsed_body["error"]
   end
@@ -124,7 +124,7 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     @auth_token = response.parsed_body["access_token"]
     assert_response :success
 
-    post accept_invitation_path(token: invitacion.token), headers: auth_headers, as: :json
+    post accept_invitation_path(token: invitacion.raw_token), headers: auth_headers, as: :json
     assert_response :unprocessable_entity
     assert_equal "invitación ya aceptada", response.parsed_body["error"]
   end
@@ -150,5 +150,42 @@ class InvitationsTest < ActionDispatch::IntegrationTest
 
     post accept_invitation_path(token: "token-inexistente"), headers: auth_headers, as: :json
     assert_response :not_found
+  end
+
+  test "usuario externo no puede listar invitaciones de otra organización" do
+    org = create(:organization)
+    owner = login_as_owner(org)
+    create(:invitation, organization: org, email: "privado@ejemplo.com", role: "member", invited_by: owner)
+
+    otra_org = create(:organization)
+    login_as_owner(otra_org)
+
+    get organization_invitations_path(org), headers: auth_headers, as: :json
+    assert_response :forbidden
+  end
+
+  test "admin no puede invitar con rol owner" do
+    org = create(:organization)
+    admin = create(:user, password: "TestPassword123!", email_verified: true)
+    create(:membership, user: admin, organization: org, role: "admin", state: "active")
+    post auth_login_path, params: { email: admin.email, password: "TestPassword123!" }, as: :json
+    @auth_token = response.parsed_body["access_token"]
+
+    post organization_invitations_path(org), params: { email: "escalado@ejemplo.com", role: "owner" }, headers: auth_headers, as: :json
+    assert_response :forbidden
+  end
+
+  test "otro usuario con email distinto no puede aceptar invitación ajena" do
+    org = create(:organization)
+    owner = login_as_owner(org)
+    invitacion = create(:invitation, organization: org, email: "destinatario@ejemplo.com", role: "admin", invited_by: owner)
+
+    atacante = create(:user, email: "atacante@ejemplo.com", password: "TestPassword123!", email_verified: true)
+    post auth_login_path, params: { email: atacante.email, password: "TestPassword123!" }, as: :json
+    @auth_token = response.parsed_body["access_token"]
+
+    post accept_invitation_path(token: invitacion.raw_token), headers: auth_headers, as: :json
+    assert_response :forbidden
+    assert_nil invitacion.reload.accepted_at
   end
 end

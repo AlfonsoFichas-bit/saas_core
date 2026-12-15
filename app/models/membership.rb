@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 class Membership < ApplicationRecord
   belongs_to :user
   belongs_to :organization
@@ -29,11 +31,32 @@ class Membership < ApplicationRecord
     role == "member"
   end
 
+  def viewer?
+    role == "viewer"
+  end
+
   def can_manage?(other_membership)
-    return false if self == other_membership
-    return true if owner? && other_membership.member?
-    return true if owner? && other_membership.admin? && organization.has_multiple_owners?
-    return true if admin? && other_membership.member?
+    return false if other_membership.nil? || self == other_membership
+    return false unless organization_id == other_membership.organization_id
+
+    if owner?
+      return true unless other_membership.owner?
+
+      return organization.has_multiple_owners?
+    end
+
+    if role == "admin"
+      return other_membership.member? || other_membership.viewer?
+    end
+
+    false
+  end
+
+  def can_assign_role?(target_role)
+    return false unless ROLES.include?(target_role)
+    return true if owner?
+    return %w[member viewer].include?(target_role) if role == "admin"
+
     false
   end
 
@@ -43,7 +66,7 @@ class Membership < ApplicationRecord
     AuditLog.log!(
       action: "create",
       actor: Thread.current[:audit_actor],
-      organization: self.organization,
+      organization: organization,
       metadata: {
         resource_type: "Membership",
         resource_id: id,
@@ -66,7 +89,7 @@ class Membership < ApplicationRecord
     AuditLog.log!(
       action: action,
       actor: Thread.current[:audit_actor],
-      organization: self.organization,
+      organization: organization,
       metadata: {
         resource_type: "Membership",
         resource_id: id,
@@ -82,7 +105,7 @@ class Membership < ApplicationRecord
     AuditLog.log!(
       action: "destroy",
       actor: Thread.current[:audit_actor],
-      organization: self.organization,
+      organization: organization,
       metadata: {
         resource_type: "Membership",
         resource_id: id,

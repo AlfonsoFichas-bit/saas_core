@@ -201,4 +201,60 @@ class OrganizationSettingsTest < ActionDispatch::IntegrationTest
     assert_not_nil log
     assert_equal "OrganizationSetting", log.metadata["resource_type"]
   end
+
+  test "actualiza settings de la organización de la URL y no de la org activa del JWT" do
+    org_a = create(:organization, name: "Org A")
+    org_b = create(:organization, name: "Org B")
+    user = create(:user, password: "TestPassword123!", email_verified: true)
+    create(:membership, user: user, organization: org_a, role: "owner", state: "active")
+    create(:membership, user: user, organization: org_b, role: "owner", state: "active")
+
+    post auth_login_path, params: { email: user.email, password: "TestPassword123!", organization_id: org_a.id }, as: :json
+    @auth_token = response.parsed_body["access_token"]
+
+    get organization_settings_path(org_b), headers: auth_headers, as: :json
+    assert_response :success
+
+    patch organization_setting_path(org_b, "timezone"), params: { value: "America/Lima" }, headers: auth_headers, as: :json
+    assert_response :success
+    assert_equal org_b.id, response.parsed_body["organization_id"]
+    assert_equal "America/Lima", OrganizationSetting.get(org_b, "timezone").typed_value
+    assert_equal "UTC", OrganizationSetting.get(org_a, "timezone").typed_value
+  end
+
+  test "webhooks_secret se enmascara para owner, se oculta para member y se redacta en audit_logs" do
+    org = create(:organization)
+    login_as_owner(org)
+
+    patch organization_setting_path(org, "webhooks_secret"), params: { value: "whsec_super_secreto_123" }, headers: auth_headers, as: :json
+    assert_response :success
+    assert_equal "••••••••", response.parsed_body["value"]
+    assert_equal true, response.parsed_body["secret"]
+
+    log = AuditLog.where(organization: org).where("metadata LIKE ?", "%webhooks_secret%").last
+    assert_not_nil log
+    assert_not_includes log.metadata.to_s, "whsec_super_secreto_123"
+
+    login_as_member(org)
+    get organization_settings_path(org), headers: auth_headers, as: :json
+    assert_response :success
+    assert_not_includes response.parsed_body.map { |s| s["key"] }, "webhooks_secret"
+
+    get organization_setting_path(org, "webhooks_secret"), headers: auth_headers, as: :json
+    assert_response :forbidden
+  end
+
+  test "webhooks_url rechaza URLs inseguras o internas y acepta HTTPS externo" do
+    org = create(:organization)
+    login_as_owner(org)
+
+    ["http://example.com/hook", "https://localhost/hook", "https://127.0.0.1/hook", "https://169.254.169.254/latest", "javascript:alert(1)"].each do |bad_url|
+      patch organization_setting_path(org, "webhooks_url"), params: { value: bad_url }, headers: auth_headers, as: :json
+      assert_response :unprocessable_entity, "Expected #{bad_url} to be rejected"
+    end
+
+    patch organization_setting_path(org, "webhooks_url"), params: { value: "https://hooks.example.com/events" }, headers: auth_headers, as: :json
+    assert_response :success
+    assert_equal "https://hooks.example.com/events", response.parsed_body["value"]
+  end
 end

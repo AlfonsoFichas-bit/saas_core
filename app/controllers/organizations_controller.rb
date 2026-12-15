@@ -1,10 +1,13 @@
+# frozen_string_literal: true
+
 class OrganizationsController < ApplicationController
   before_action :set_organization, only: [:show, :update, :destroy]
   before_action :ensure_membership, only: [:show, :update, :destroy]
+  before_action :ensure_owner_or_admin, only: [:update]
   before_action :ensure_owner, only: [:destroy]
 
   def index
-    organizations = current_user.organizations.active
+    organizations = current_user.active_organizations
     render json: organizations.map { |org| organization_summary(org) }
   end
 
@@ -20,21 +23,18 @@ class OrganizationsController < ApplicationController
     end
     render json: organization_detail(organization), status: :created
   rescue ActiveRecord::RecordInvalid => e
-    render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
+    render_validation_errors(e.record)
   end
 
   def update
     if @organization.update(organization_params)
       render json: organization_detail(@organization)
     else
-      render json: { errors: @organization.errors.full_messages }, status: :unprocessable_entity
+      render_validation_errors(@organization)
     end
   end
 
   def destroy
-    membership = current_user.memberships.active.find_by(organization: @organization, role: "owner")
-    render json: { error: "se requiere ser owner" }, status: :forbidden unless membership
-
     @organization.soft_delete!
     head :no_content
   end
@@ -43,29 +43,50 @@ class OrganizationsController < ApplicationController
     organization = Organization.active.find_by(id: params[:id])
     membership = current_user.memberships.active.find_by(organization: organization) if organization
 
-    if membership
-      session[:organization_id] = organization.id
-      render json: { organization_id: organization.id, slug: organization.slug }
-    else
+    unless membership
       render json: { error: "no perteneces a esa organización" }, status: :forbidden
+      return
     end
+
+    access_token = JwtAuthenticatable.encode_access_token(
+      user: current_user,
+      organization_id: organization.id
+    )
+
+    render json: {
+      organization_id: organization.id,
+      slug: organization.slug,
+      access_token: access_token,
+      expires_in: RodauthConfig::JWT_ACCESS_TOKEN_TTL.to_i
+    }
   end
 
   private
 
   def set_organization
     @organization = Organization.active.find_by(id: params[:id])
-    render json: { error: "organización no encontrada" }, status: :not_found unless @organization
+    return if @organization
+
+    render json: { error: "organización no encontrada" }, status: :not_found
   end
 
   def ensure_membership
-    membership = current_user.memberships.active.find_by(organization: @organization)
-    render json: { error: "no perteneces a esta organización" }, status: :forbidden unless membership
+    @current_membership = current_user.memberships.active.find_by(organization: @organization)
+    return if @current_membership
+
+    render json: { error: "no perteneces a esta organización" }, status: :forbidden
+  end
+
+  def ensure_owner_or_admin
+    return if @current_membership&.admin?
+
+    render json: { error: "se requiere ser admin o owner" }, status: :forbidden
   end
 
   def ensure_owner
-    membership = current_user.memberships.active.find_by(organization: @organization, role: "owner")
-    render json: { error: "se requiere ser owner" }, status: :forbidden unless membership
+    return if @current_membership&.owner?
+
+    render json: { error: "se requiere ser owner" }, status: :forbidden
   end
 
   def organization_params

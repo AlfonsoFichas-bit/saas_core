@@ -218,12 +218,14 @@ GEM
     public_suffix (7.1.0)
     puma (8.2.0)
       nio4r (~> 2.0)
-    pwned (2.4.1)
     raabro (1.5.0)
     racc (1.8.1)
     rack (3.2.9)
     rack-attack (6.8.0)
       rack (>= 1.0, < 4)
+    rack-cors (3.0.0)
+      logger
+      rack (>= 3.0.14)
     rack-session (2.1.2)
       base64 (>= 0.1.0)
       rack (>= 3.0.0)
@@ -275,11 +277,6 @@ GEM
     regexp_parser (2.13.4)
     reline (0.7.0)
       io-console (~> 0.5)
-    roda (3.110.0)
-      rack
-    rodauth (2.52.1)
-      roda (>= 2.6.0)
-      sequel (>= 4)
     rubocop (1.93.0)
       json (>= 2.3)
       language_server-protocol (~> 3.17.0.2)
@@ -315,8 +312,6 @@ GEM
       ffi (~> 1.12)
       logger
     securerandom (0.4.1)
-    sequel (5.111.1)
-      bigdecimal
     solid_cable (4.1.0)
       actioncable (>= 7.2)
       activejob (>= 7.2)
@@ -350,7 +345,6 @@ GEM
     thruster (0.1.28)
     thruster (0.1.28-aarch64-linux)
     thruster (0.1.28-x86_64-linux)
-    tilt (2.10.0)
     timeout (0.6.1)
     tsort (0.2.0)
     tzinfo (2.0.6)
@@ -387,17 +381,15 @@ DEPENDENCIES
   kamal
   letter_opener (~> 1.10)
   puma (>= 5.0)
-  pwned (~> 2.0)
   rack-attack (~> 6.7)
+  rack-cors
   rails (~> 8.1.4, >= 8.1.4.1)
-  rodauth (~> 2.52)
   rubocop-rails-omakase
   solid_cable
   solid_cache
   solid_queue
   sqlite3 (>= 2.1)
   thruster
-  tilt
   tzinfo-data
 
 BUNDLED WITH

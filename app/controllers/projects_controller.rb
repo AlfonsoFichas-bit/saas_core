@@ -1,10 +1,13 @@
+# frozen_string_literal: true
+
 class ProjectsController < ApplicationController
-  before_action :set_project, only: [:show, :update, :destroy]
-  before_action :ensure_membership, only: [:show, :update, :destroy]
+  before_action :require_current_organization
+  before_action :ensure_membership
   before_action :ensure_owner_or_admin, only: [:create, :update, :destroy]
+  before_action :set_project, only: [:show, :update, :destroy]
 
   def index
-    projects = current_user.organizations.active.find_by(id: Current.organization.id)&.projects&.not_deleted || Project.none
+    projects = Current.organization.projects.not_deleted
     render json: projects.map { |p| project_summary(p) }
   end
 
@@ -18,7 +21,7 @@ class ProjectsController < ApplicationController
     if project.save
       render json: project_detail(project), status: :created
     else
-      render json: { errors: project.errors.full_messages }, status: :unprocessable_entity
+      render_validation_errors(project)
     end
   end
 
@@ -26,7 +29,7 @@ class ProjectsController < ApplicationController
     if @project.update(project_params)
       render json: project_detail(@project)
     else
-      render json: { errors: @project.errors.full_messages }, status: :unprocessable_entity
+      render_validation_errors(@project)
     end
   end
 
@@ -38,18 +41,23 @@ class ProjectsController < ApplicationController
   private
 
   def set_project
-    @project = Current.organization.projects.find_by(id: params[:id])
-    render json: { error: "proyecto no encontrado" }, status: :not_found unless @project
+    @project = Current.organization.projects.not_deleted.find_by(id: params[:id])
+    return if @project
+
+    render json: { error: "proyecto no encontrado" }, status: :not_found
   end
 
   def ensure_membership
-    membership = current_user.memberships.active.find_by(organization: Current.organization)
-    render json: { error: "no perteneces a esta organización" }, status: :forbidden unless membership
+    @current_membership = current_user.memberships.active.find_by(organization: Current.organization)
+    return if @current_membership
+
+    render json: { error: "no perteneces a esta organización" }, status: :forbidden
   end
 
   def ensure_owner_or_admin
-    membership = current_user.memberships.active.find_by(organization: Current.organization, role: %w[owner admin])
-    render json: { error: "se requiere ser admin o owner" }, status: :forbidden unless membership
+    return if @current_membership&.admin?
+
+    render json: { error: "se requiere ser admin o owner" }, status: :forbidden
   end
 
   def project_params

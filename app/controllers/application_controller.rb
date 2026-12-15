@@ -1,52 +1,47 @@
+# frozen_string_literal: true
+
 class ApplicationController < ActionController::API
   include JwtAuthenticatable
 
   before_action :require_authentication
-  before_action :set_current_organization
-  before_action :set_audit_actor
-  after_action :reset_audit_context
+  around_action :with_audit_context
 
   private
 
   def current_user
-    @current_user ||= Current.user || User.find_by(id: session[:user_id]) if session[:user_id] || Current.user
+    Current.user
   end
 
   def require_authentication
-    render json: { error: "no autenticado" }, status: :unauthorized unless current_user
+    return if performed?
+    return if current_user.present?
+
+    render_error("no autenticado", status: :unauthorized, code: "unauthenticated")
   end
 
-  def set_current_organization
-    if Current.organization
-      # JWT already set the organization
-      return
-    end
+  def require_current_organization
+    return if performed?
+    return if Current.organization.present?
 
-    if session[:organization_id]
-      membership = current_user.memberships.active.find_by(organization_id: session[:organization_id])
-      if membership
-        Current.organization = membership.organization
-      else
-        session.delete(:organization_id)
-        render json: { error: "no perteneces a esta organización" }, status: :forbidden
-      end
-    elsif current_user
-      # Auto-select first organization of the user if no active one
-      membership = current_user.memberships.active.first
-      if membership
-        Current.organization = membership.organization
-        session[:organization_id] = membership.organization_id
-      end
-    end
+    render_error("se requiere una organización activa", status: :forbidden, code: "organization_required")
   end
 
-  def set_audit_actor
-    Thread.current[:audit_actor] = current_user
-    Thread.current[:audit_organization] = Current.organization if defined?(Current) && Current.respond_to?(:organization)
+  def render_error(message, status:, code: nil, errors: nil)
+    payload = { error: message }
+    payload[:code] = code if code.present?
+    payload[:errors] = errors if errors.present?
+    render json: payload, status: status
   end
 
-  def reset_audit_context
-    Thread.current[:audit_actor] = nil
-    Thread.current[:audit_organization] = nil
+  def render_validation_errors(record)
+    messages = record.errors.full_messages
+    render_error(messages.first || "Validation failed", status: :unprocessable_entity, code: "validation_error", errors: messages)
+  end
+
+  def with_audit_context
+    AuditLog.set_context(actor: current_user, organization: Current.organization)
+    yield
+  ensure
+    AuditLog.reset_context!
   end
 end

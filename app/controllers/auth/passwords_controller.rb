@@ -5,84 +5,122 @@ class Auth::PasswordsController < ApplicationController
   skip_before_action :require_authentication, only: [:forgot, :reset]
 
   def forgot
-    user = User.find_by(email: params[:email].to_s.downcase)
+    user = User.find_by(email: params[:email].to_s.strip.downcase)
 
     if user
-      reset_token = SecureRandom.urlsafe_base64(32)
-      user.update!(
-        password_reset_token: reset_token,
-        password_reset_sent_at: Time.current,
-      )
-
-      # Enviar email de restablecimiento
-      AuthenticationMailer.reset_password(user:, token: reset_token).deliver_now
-
-      render json: {
-        message: "If the email exists, a reset link has been sent",
-      }
-    else
-      # Don't reveal whether email exists
-      render json: { message: "If the email exists, a reset link has been sent" }
+      reset_token = user.generate_password_reset_token!
+      AuthenticationMailer.reset_password(user: user, token: reset_token).deliver_later
     end
+
+    render json: { message: "If the email exists, a reset link has been sent" }
   end
 
   def reset
-    token = params[:reset_token]
-    user = User.find_by(password_reset_token: token)
+    token = params[:reset_token].presence || params[:token].presence
+    user = User.find_by_password_reset_token(token)
 
-    unless user && user.password_reset_sent_at && user.password_reset_sent_at > 2.hours.ago
-      render json: { error: "Invalid or expired reset token" }, status: :unprocessable_entity
+    unless user && user.password_reset_sent_at.present? && user.password_reset_sent_at > 2.hours.ago
+      render_error("Invalid or expired reset token", status: :unprocessable_entity, code: "invalid_reset_token")
       return
     end
 
     new_password = params[:password]
     new_password_confirmation = params[:password_confirmation]
 
-    unless new_password && new_password.length >= RodauthConfig::PASSWORD_MIN_LENGTH
-      render json: { error: "Password too short" }, status: :unprocessable_entity
+    if new_password.blank?
+      render_error("Password can't be blank", status: :unprocessable_entity, code: "validation_error", errors: ["Password can't be blank"])
       return
     end
 
     if new_password != new_password_confirmation
-      render json: { error: "Password confirmation doesn't match Password" }, status: :unprocessable_entity
+      render_error("Password confirmation doesn't match Password", status: :unprocessable_entity, code: "password_mismatch")
       return
     end
 
-    user.update!(
+    user.assign_attributes(
       password: new_password,
       password_confirmation: new_password_confirmation,
       password_reset_token: nil,
       password_reset_sent_at: nil,
-      last_password_change_at: Time.current,
+      last_password_change_at: Time.current
     )
 
-    # Add old password to history (would need to capture before update)
-    # Audit log
-    audit_log!(
+    saved = false
+    ActiveRecord::Base.transaction do
+      if user.save
+        user.revoke_all_refresh_tokens!
+        saved = true
+      end
+    end
+
+    unless saved
+      render_validation_errors(user)
+      return
+    end
+
+    AuditLog.log!(
       action: "password_reset_completed",
       actor: user,
-      organization: user.memberships.active.first&.organization,
+      organization: user.memberships.active.joins(:organization).merge(Organization.active).order(:created_at).first&.organization,
       metadata: {
         resource_type: "User",
         resource_id: user.id,
-        action: "reset",
-        ip: request.ip,
+        ip: request.ip
       }
     )
 
     render json: { message: "Password reset successful" }
   end
 
-  private
+  def update
+    unless current_user.authenticate(params[:current_password].to_s)
+      render_error("Current password is incorrect", status: :unauthorized, code: "invalid_current_password")
+      return
+    end
 
-  def audit_log!(action:, actor:, organization:, metadata: {})
-    AuditLog.create!(
-      actor: actor,
-      organization: organization,
-      action: action,
-      metadata: metadata,
+    new_password = params[:password]
+    new_password_confirmation = params[:password_confirmation]
+
+    if new_password.blank?
+      render_error("Password can't be blank", status: :unprocessable_entity, code: "validation_error", errors: ["Password can't be blank"])
+      return
+    end
+
+    if new_password != new_password_confirmation
+      render_error("Password confirmation doesn't match Password", status: :unprocessable_entity, code: "password_mismatch")
+      return
+    end
+
+    current_user.assign_attributes(
+      password: new_password,
+      password_confirmation: new_password_confirmation,
+      last_password_change_at: Time.current
     )
-  rescue => e
-    Rails.logger.error("Audit log failed: #{e.message}")
+
+    saved = false
+    ActiveRecord::Base.transaction do
+      if current_user.save
+        current_user.revoke_all_refresh_tokens!
+        saved = true
+      end
+    end
+
+    unless saved
+      render_validation_errors(current_user)
+      return
+    end
+
+    AuditLog.log!(
+      action: "password_changed",
+      actor: current_user,
+      organization: Current.organization,
+      metadata: {
+        resource_type: "User",
+        resource_id: current_user.id,
+        ip: request.ip
+      }
+    )
+
+    render json: { message: "Password updated successfully" }
   end
 end

@@ -56,4 +56,27 @@ class MembershipTest < ActiveSupport::TestCase
     membership = create(:membership, role: "owner", state: "active")
     assert_not membership.can_manage?(membership)
   end
+
+  test "can_manage? permite a owner único gestionar admin y viewer" do
+    org = create(:organization)
+    owner = create(:membership, organization: org, role: "owner", state: "active")
+    admin = create(:membership, organization: org, role: "admin", state: "active")
+    viewer = create(:membership, organization: org, role: "viewer", state: "active")
+
+    assert owner.can_manage?(admin)
+    assert owner.can_manage?(viewer)
+    assert admin.can_manage?(viewer)
+    assert_not admin.can_manage?(owner)
+  end
+
+  test "can_assign_role? impide que admin asigne owner o admin" do
+    owner = build(:membership, role: "owner")
+    admin = build(:membership, role: "admin")
+
+    assert owner.can_assign_role?("owner")
+    assert admin.can_assign_role?("member")
+    assert admin.can_assign_role?("viewer")
+    assert_not admin.can_assign_role?("admin")
+    assert_not admin.can_assign_role?("owner")
+  end
 end

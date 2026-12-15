@@ -1,16 +1,19 @@
+# frozen_string_literal: true
+
 class Organizations::SettingsController < ApplicationController
   before_action :set_organization, only: [:index, :show, :update, :reset]
   before_action :ensure_membership, only: [:index, :show, :update, :reset]
   before_action :ensure_owner_or_admin, only: [:update, :reset]
   before_action :set_setting, only: [:show, :update, :reset]
+  before_action :ensure_can_read_setting, only: [:show]
 
   def index
-    # Poblar settings con defaults del catálogo si no existen
     OrganizationSetting::CATALOG.each_key do |key|
-      OrganizationSetting.get(Current.organization, key)
+      OrganizationSetting.get(@organization, key)
     end
 
-    settings = Current.organization.settings.active.includes(:organization)
+    settings = @organization.settings.active.includes(:organization)
+    settings = settings.reject(&:secret?) unless @current_membership.admin?
     render json: settings.map { |s| setting_summary(s) }
   end
 
@@ -20,32 +23,33 @@ class Organizations::SettingsController < ApplicationController
 
   def update
     unless OrganizationSetting::CATALOG.key?(@setting.key)
-      render json: { error: "setting no encontrado en catálogo" }, status: :not_found
+      render_error("setting no encontrado en catálogo", status: :not_found, code: "setting_not_found")
       return
     end
 
     expected_type = OrganizationSetting::CATALOG[@setting.key][:type]
     raw_value = params[:value]
 
-    # Coaccionar y validar tipo
     coerced = coerce_and_validate(raw_value, expected_type)
     return if performed?
 
-    if @setting.update(value: serialized_value(coerced, expected_type), value_type: expected_type)
+    @setting.assign_attributes(value: serialized_value(coerced, expected_type), value_type: expected_type)
+    if @setting.save
       render json: setting_detail(@setting)
     else
-      render json: { errors: @setting.errors.full_messages }, status: :unprocessable_entity
+      render_validation_errors(@setting)
     end
   end
 
   def reset
-    default_val = OrganizationSetting.default_for(@setting.key, Current.organization)
+    default_val = OrganizationSetting.default_for(@setting.key, @organization)
 
     if default_val.nil?
-      @setting.destroy
+      @setting.destroy!
       head :no_content
     else
-      @setting.update!(value: default_val.to_s)
+      expected_type = OrganizationSetting::CATALOG[@setting.key][:type]
+      @setting.update!(value: serialized_value(default_val, expected_type))
       render json: setting_detail(@setting.reload)
     end
   end
@@ -55,22 +59,42 @@ class Organizations::SettingsController < ApplicationController
   def set_organization
     org_id = params[:organization_id] || params[:id]
     @organization = Organization.active.find_by(id: org_id)
-    render json: { error: "organización no encontrada" }, status: :not_found unless @organization
+    return if @organization
+
+    render_error("organización no encontrada", status: :not_found, code: "organization_not_found")
   end
 
   def ensure_membership
-    membership = current_user.memberships.active.find_by(organization: @organization)
-    render json: { error: "no perteneces a esta organización" }, status: :forbidden unless membership
+    @current_membership = current_user.memberships.active.find_by(organization: @organization)
+    return if @current_membership
+
+    render_error("no perteneces a esta organización", status: :forbidden, code: "organization_forbidden")
   end
 
   def ensure_owner_or_admin
-    membership = current_user.memberships.active.find_by(organization: @organization, role: %w[owner admin])
-    render json: { error: "se requiere ser admin o owner" }, status: :forbidden unless membership
+    return if @current_membership&.admin?
+
+    render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
   end
 
   def set_setting
-    @setting = Current.organization.settings.active.find_by(key: params[:id] || params[:key])
-    render json: { error: "setting no encontrado" }, status: :not_found unless @setting
+    key = (params[:id] || params[:key]).to_s
+    @setting = @organization.settings.active.find_by(key: key)
+
+    if @setting.nil? && action_name == "update" && OrganizationSetting::CATALOG.key?(key)
+      @setting = @organization.settings.build(key: key, value_type: OrganizationSetting::CATALOG[key][:type])
+    end
+
+    return if @setting
+
+    render_error("setting no encontrado", status: :not_found, code: "setting_not_found")
+  end
+
+  def ensure_can_read_setting
+    return unless @setting.secret?
+    return if @current_membership&.admin?
+
+    render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
   end
 
   def coerce_and_validate(raw, expected_type)
@@ -81,8 +105,8 @@ class Organizations::SettingsController < ApplicationController
       when "true", "1", 1 then true
       when "false", "0", 0 then false
       else
-        render json: { error: "valor debe ser boolean" }, status: :unprocessable_entity
-        return
+        render_error("valor debe ser boolean", status: :unprocessable_entity, code: "invalid_type")
+        nil
       end
     when "integer"
       raw.to_i
@@ -92,19 +116,26 @@ class Organizations::SettingsController < ApplicationController
       begin
         raw.is_a?(String) ? JSON.parse(raw) : raw
       rescue JSON::ParserError
-        render json: { error: "JSON inválido" }, status: :unprocessable_entity
-        return
+        render_error("JSON inválido", status: :unprocessable_entity, code: "invalid_json")
+        nil
       end
     else
       raw.to_s
     end
   end
 
+  def display_value(setting)
+    return setting.value.present? ? "••••••••" : nil if setting.secret?
+
+    setting.typed_value
+  end
+
   def setting_summary(setting)
     {
       key: setting.key,
-      value: setting.typed_value,
+      value: display_value(setting),
       value_type: setting.value_type,
+      secret: setting.secret?,
       default: OrganizationSetting.default_for(setting.key, setting.organization),
       required: OrganizationSetting::CATALOG[setting.key][:required],
       description: OrganizationSetting::CATALOG[setting.key][:description]
@@ -118,8 +149,6 @@ class Organizations::SettingsController < ApplicationController
       updated_at: setting.updated_at
     )
   end
-
-  private
 
   def serialized_value(value, value_type)
     case value_type

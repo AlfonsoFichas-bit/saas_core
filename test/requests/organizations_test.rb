@@ -128,5 +128,36 @@ class OrganizationsTest < ActionDispatch::IntegrationTest
 
     delete organization_path(org), headers: auth_headers, as: :json
     assert_response :forbidden
+    assert_nil org.reload.deleted_at
+  end
+
+  test "member no puede actualizar organización" do
+    user = create(:user, password: "TestPassword123!", email_verified: true)
+    org = create(:organization, name: "Original")
+    create(:membership, user: user, organization: org, role: "member", state: "active")
+    login(user)
+
+    patch organization_path(org), params: { name: "Hackeado" }, headers: auth_headers, as: :json
+    assert_response :forbidden
+    assert_equal "Original", org.reload.name
+  end
+
+  test "switch devuelve nuevo access_token JWT acotado a la nueva organización" do
+    user = create(:user, password: "TestPassword123!", email_verified: true)
+    org1 = create(:organization, name: "Org 1")
+    org2 = create(:organization, name: "Org 2")
+    create(:membership, user: user, organization: org1, role: "owner", state: "active")
+    create(:membership, user: user, organization: org2, role: "owner", state: "active")
+    create(:project, organization: org2, name: "Proyecto Org 2")
+    login(user)
+
+    post switch_organization_path(org2), headers: auth_headers, as: :json
+    assert_response :success
+    new_token = response.parsed_body["access_token"]
+    assert_not_nil new_token
+
+    get projects_path, headers: { "Authorization" => "Bearer #{new_token}" }, as: :json
+    assert_response :success
+    assert_equal ["Proyecto Org 2"], response.parsed_body.map { |p| p["name"] }
   end
 end

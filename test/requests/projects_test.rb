@@ -192,4 +192,20 @@ class ProjectsTest < ActionDispatch::IntegrationTest
     assert_not_nil log
     assert_equal user.id, log.actor_id
   end
+
+  test "proyecto soft-deleted devuelve 404 en show, update y destroy" do
+    org = create(:organization)
+    login_as_owner(org)
+    project = create(:project, organization: org)
+    project.soft_delete!
+
+    get project_path(project), headers: auth_headers, as: :json
+    assert_response :not_found
+
+    patch project_path(project), params: { name: "Revivido" }, headers: auth_headers, as: :json
+    assert_response :not_found
+
+    delete project_path(project), headers: auth_headers, as: :json
+    assert_response :not_found
+  end
 end

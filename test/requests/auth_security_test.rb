@@ -51,7 +51,7 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     assert_equal "Email verification required", response.parsed_body["error"]
   end
 
-  test "9.1 registro exitoso crea usuario" do
+  test "9.1 registro exitoso crea usuario sin exponer verification_token" do
     assert_difference "User.count", 1 do
       post auth_register_path, params: { email: "newuser@test.com", password: "TestPassword123!" }, as: :json
     end
@@ -60,6 +60,40 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     json = response.parsed_body
     assert_equal "newuser@test.com", json["email"]
     assert_not_nil json["user_id"]
+    assert_nil json["verification_token"]
+  end
+
+  test "9.1 usuario verificado sin organización puede hacer login y crear su primera organización" do
+    user = create(:user, email: "noorg@test.com", password: "TestPassword123!", email_verified: true)
+
+    post auth_login_path, params: { email: user.email, password: "TestPassword123!" }, as: :json
+    assert_response :success
+    token = response.parsed_body["access_token"]
+    assert_not_nil token
+    assert_nil response.parsed_body["organization_id"]
+
+    post organizations_path, params: { name: "Primera Org", slug: "primera-org" }, headers: auth_headers(token), as: :json
+    assert_response :created
+  end
+
+  test "9.1 token JWT inválido o expirado devuelve 401 sin doble render" do
+    get organizations_path, headers: auth_headers("invalid.jwt.token"), as: :json
+    assert_response :unauthorized
+    assert_equal "Invalid token", response.parsed_body["error"]
+  end
+
+  test "9.1 logout no revoca el refresh token de otro usuario" do
+    user_a = create_user_with_membership(email: "user_a@test.com")
+    user_b = create_user_with_membership(email: "user_b@test.com")
+
+    token_a = login_user(user_a)
+    login_user(user_b)
+    refresh_b = response.parsed_body["refresh_token"]
+
+    delete auth_logout_path, params: { refresh_token: refresh_b }, headers: auth_headers(token_a), as: :json
+    assert_response :no_content
+
+    assert RefreshToken.find_by_token(refresh_b).active?
   end
 
   test "9.1 logout revoca refresh token" do
@@ -159,6 +193,30 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     assert_equal "Account locked", response.parsed_body["error"]
   end
 
+  test "9.4 desbloqueo de cuenta con token válido funciona" do
+    user = create_user_with_membership(email: "unlock@test.com")
+    user.update!(locked_at: Time.current, failed_login_attempts: 5)
+    raw_token = user.generate_unlock_token!
+
+    post auth_unlock_account_path, params: { unlock_token: raw_token }, as: :json
+    assert_response :success
+    assert_equal "Account unlocked successfully", response.parsed_body["message"]
+
+    user.reload
+    assert_not user.locked?
+    assert_equal 0, user.failed_login_attempts
+  end
+
+  test "9.4 bloqueo expira automáticamente después de LOCKOUT_DURATION_MINUTES" do
+    user = create_user_with_membership(email: "unlock_expired@test.com")
+    user.update!(locked_at: (RodauthConfig::LOCKOUT_DURATION_MINUTES + 5).minutes.ago, failed_login_attempts: 5)
+
+    assert_not user.locked?
+
+    post auth_login_path, params: { email: user.email, password: "TestPassword123!" }, as: :json
+    assert_response :success
+  end
+
   # --- 9.5: Email verification ---
 
   test "9.5 usuario no verificado no puede acceder a endpoints protegidos" do
@@ -171,8 +229,7 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
 
   test "9.5 verificar email activa la cuenta" do
     user = create(:user, email: "verify@test.com", password: "TestPassword123!", email_verified: false)
-    user.update!(email_verification_token: SecureRandom.urlsafe_base64(32), email_verification_sent_at: Time.current)
-    token = user.email_verification_token
+    token = user.generate_email_verification_token!
 
     post auth_verify_email_path, params: { verification_token: token }, as: :json
     assert_response :success
@@ -184,9 +241,10 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
 
   test "9.5 token de verificación expirado es rechazado" do
     user = create(:user, email: "expired@test.com", password: "TestPassword123!", email_verified: false)
+    token = user.generate_email_verification_token!
     user.update!(email_verification_sent_at: 25.hours.ago)
 
-    post auth_verify_email_path, params: { verification_token: user.email_verification_token }, as: :json
+    post auth_verify_email_path, params: { verification_token: token }, as: :json
     assert_response :unprocessable_entity
   end
 
@@ -208,30 +266,41 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     assert_includes email.subject.downcase, "restablece tu contraseña"
   end
 
-  test "9.6 reset con token válido actualiza contraseña" do
-    user = create(:user, email: "reset2@test.com", password: "TestPassword123!", email_verified: true)
-    token = user.password_reset_token || SecureRandom.urlsafe_base64(32)
-    user.update!(password_reset_token: token, password_reset_sent_at: Time.current)
+  test "9.6 reset con token válido actualiza contraseña y revoca refresh tokens" do
+    user = create_user_with_membership(email: "reset2@test.com")
+    login_user(user)
+    old_refresh = response.parsed_body["refresh_token"]
+    token = user.generate_password_reset_token!
 
-    # Resetear contraseña vía endpoint
     post auth_reset_password_path, params: { reset_token: token, password: "NewPassword123!", password_confirmation: "NewPassword123!" }, as: :json
     assert_response :success
     assert_equal "Password reset successful", response.parsed_body["message"]
 
-    # Crear membresía para poder hacer login con la nueva contraseña
-    org = create(:organization)
-    create(:membership, user: user, organization: org, role: "owner", state: "active")
+    assert RefreshToken.find_by_token(old_refresh).revoked?
 
-    # Verificar que la nueva contraseña funciona para hacer login
     post auth_login_path, params: { email: user.email, password: "NewPassword123!" }, as: :json
     assert_response :success
   end
 
+  test "9.6 reset rechaza contraseña débil y contraseña reutilizada" do
+    user = create(:user, email: "reset_policy@test.com", password: "TestPassword123!", email_verified: true)
+    token = user.generate_password_reset_token!
+
+    # Contraseña sin complejidad (longitud ok, pero sin mayúscula/número/especial)
+    post auth_reset_password_path, params: { reset_token: token, password: "abcdefghijklmnop", password_confirmation: "abcdefghijklmnop" }, as: :json
+    assert_response :unprocessable_entity
+
+    # Reutilizar contraseña reciente
+    post auth_reset_password_path, params: { reset_token: token, password: "TestPassword123!", password_confirmation: "TestPassword123!" }, as: :json
+    assert_response :unprocessable_entity
+  end
+
   test "9.6 token de reset expirado es rechazado" do
     user = create(:user, email: "reset_expired@test.com", password: "TestPassword123!", email_verified: true)
-    user.update!(password_reset_token: "expired-token", password_reset_sent_at: 3.hours.ago)
+    token = user.generate_password_reset_token!
+    user.update!(password_reset_sent_at: 3.hours.ago)
 
-    post auth_reset_password_path, params: { reset_token: "expired-token", password: "NewPassword123!" }, as: :json
+    post auth_reset_password_path, params: { reset_token: token, password: "NewPassword123!", password_confirmation: "NewPassword123!" }, as: :json
     assert_response :unprocessable_entity
   end
 
@@ -269,28 +338,60 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     user = User.find_by(email: "flow@test.com")
     assert_not_nil user
 
-    # Crear membresía para el usuario (necesaria para acceder a la API)
-    org = create(:organization)
-    create(:membership, user: user, organization: org, role: "owner", state: "active")
+    email = ActionMailer::Base.deliveries.last
+    raw_token = email.text_part.body.to_s[/verification_token=([^\s&]+)/, 1]
+    assert_not_nil raw_token
 
     # 2. Verificar email
-    post auth_verify_email_path, params: { verification_token: user.email_verification_token }, as: :json
+    post auth_verify_email_path, params: { verification_token: raw_token }, as: :json
     assert_response :success
 
-    # 3. Login
+    # 3. Login (sin necesidad de organización previa)
     post auth_login_path, params: { email: user.email, password: "TestPassword123!" }, as: :json
     assert_response :success
     token = response.parsed_body["access_token"]
+    refresh_token = response.parsed_body["refresh_token"]
 
-    # 4. Acceder a API protegida (crear organización)
+    # 4. Acceder a API protegida (crear primera organización)
     post organizations_path, params: { name: "Test Org", slug: "test-org", timezone: "UTC" }, headers: auth_headers(token), as: :json
     assert_response :created
 
     # 5. Logout
-    post auth_login_path, params: { email: user.email, password: "TestPassword123!" }, as: :json
-    refresh_token = response.parsed_body["refresh_token"]
-
     delete auth_logout_path, params: { refresh_token: refresh_token }, headers: auth_headers(token), as: :json
     assert_response :no_content
+  end
+
+  test "9.9 cambio de contraseña autenticado valida contraseña actual, política y revoca refresh tokens" do
+    user = create_user_with_membership(email: "changepass@test.com")
+    token = login_user(user)
+    old_refresh = response.parsed_body["refresh_token"]
+
+    # Contraseña actual incorrecta
+    patch auth_password_path, params: {
+      current_password: "WrongPassword123!",
+      password: "UpdatedPassword123!",
+      password_confirmation: "UpdatedPassword123!"
+    }, headers: auth_headers(token), as: :json
+    assert_response :unauthorized
+
+    # Reutilizar contraseña actual
+    patch auth_password_path, params: {
+      current_password: "TestPassword123!",
+      password: "TestPassword123!",
+      password_confirmation: "TestPassword123!"
+    }, headers: auth_headers(token), as: :json
+    assert_response :unprocessable_entity
+
+    # Cambio válido
+    patch auth_password_path, params: {
+      current_password: "TestPassword123!",
+      password: "UpdatedPassword123!",
+      password_confirmation: "UpdatedPassword123!"
+    }, headers: auth_headers(token), as: :json
+    assert_response :success
+    assert RefreshToken.find_by_token(old_refresh).revoked?
+
+    log = AuditLog.where(action: "password_changed", actor: user).last
+    assert_not_nil log
   end
 end
