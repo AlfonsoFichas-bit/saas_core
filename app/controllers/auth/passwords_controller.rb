@@ -61,7 +61,7 @@ class Auth::PasswordsController < ApplicationController
     AuditLog.log!(
       action: "password_reset_completed",
       actor: user,
-      organization: user.memberships.active.joins(:organization).merge(Organization.active).order(:created_at).first&.organization,
+      organization: user.single_active_organization,
       metadata: {
         resource_type: "User",
         resource_id: user.id,

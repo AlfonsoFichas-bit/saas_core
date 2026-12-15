@@ -35,7 +35,7 @@ module JwtAuthenticatable
 
     user = User.find_by(id: payload["sub"])
     if user.nil?
-      render json: { error: "Invalid token" }, status: :unauthorized
+      render_error("Invalid token", status: :unauthorized, code: "invalid_token")
       return
     end
 
@@ -45,7 +45,7 @@ module JwtAuthenticatable
     if target_org_id.present?
       organization = Organization.active.find_by(id: target_org_id)
       unless organization && user.memberships.active.exists?(organization: organization)
-        render json: { error: "Organization membership invalid" }, status: :forbidden
+        render_error("Organization membership invalid", status: :forbidden, code: "organization_membership_invalid")
         return
       end
     end
@@ -70,10 +70,10 @@ module JwtAuthenticatable
       algorithm: "HS256"
     ).first
   rescue JWT::ExpiredSignature
-    render json: { error: "Token expired" }, status: :unauthorized
+    render_error("Token expired", status: :unauthorized, code: "token_expired")
     nil
   rescue JWT::DecodeError
-    render json: { error: "Invalid token" }, status: :unauthorized
+    render_error("Invalid token", status: :unauthorized, code: "invalid_token")
     nil
   end
 end

@@ -51,7 +51,8 @@ class InvitationTest < ActiveSupport::TestCase
     org = create(:organization)
     create(:invitation, organization: org, accepted_at: nil, expires_at: 72.hours.from_now)
     create(:invitation, organization: org, accepted_at: Time.current, expires_at: 72.hours.from_now)
-    build(:invitation, organization: org, accepted_at: nil, expires_at: 1.hour.ago).save(validate: false)
+    expired = create(:invitation, organization: org, accepted_at: nil)
+    expired.update_columns(expires_at: 1.hour.ago)
 
     assert_equal 1, Invitation.pending.count
   end

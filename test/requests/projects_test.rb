@@ -193,7 +193,7 @@ class ProjectsTest < ActionDispatch::IntegrationTest
     assert_equal user.id, log.actor_id
   end
 
-  test "proyecto soft-deleted devuelve 404 en show, update y destroy" do
+  test "proyecto soft-deleted devuelve 404 con code uniforme en show, update y destroy" do
     org = create(:organization)
     login_as_owner(org)
     project = create(:project, organization: org)
@@ -201,11 +201,53 @@ class ProjectsTest < ActionDispatch::IntegrationTest
 
     get project_path(project), headers: auth_headers, as: :json
     assert_response :not_found
+    assert_equal "project_not_found", response.parsed_body["code"]
 
     patch project_path(project), params: { name: "Revivido" }, headers: auth_headers, as: :json
     assert_response :not_found
+    assert_equal "project_not_found", response.parsed_body["code"]
 
     delete project_path(project), headers: auth_headers, as: :json
     assert_response :not_found
+    assert_equal "project_not_found", response.parsed_body["code"]
+  end
+
+  test "usuario multi-organización sin org activa recibe 403 organization_required y puede usar X-Organization-Id" do
+    org1 = create(:organization, name: "Org 1")
+    org2 = create(:organization, name: "Org 2")
+    org_ajena = create(:organization, name: "Org Ajena")
+    create(:project, organization: org1, name: "Proyecto Org 1")
+    create(:project, organization: org2, name: "Proyecto Org 2")
+
+    user = create(:user, password: "TestPassword123!", email_verified: true)
+    create(:membership, user: user, organization: org1, role: "owner", state: "active")
+    create(:membership, user: user, organization: org2, role: "viewer", state: "active")
+
+    post auth_login_path, params: { email: user.email, password: "TestPassword123!" }, as: :json
+    assert_response :success
+    @auth_token = response.parsed_body["access_token"]
+
+    # Sin organización activa -> 403 organization_required
+    get projects_path, headers: auth_headers, as: :json
+    assert_response :forbidden
+    assert_equal "organization_required", response.parsed_body["code"]
+
+    # Con header X-Organization-Id válido -> lista solo esa organización
+    get projects_path, headers: auth_headers.merge("X-Organization-Id" => org2.id.to_s), as: :json
+    assert_response :success
+    assert_equal ["Proyecto Org 2"], response.parsed_body.map { |p| p["name"] }
+
+    # Viewer en org2 no puede crear proyectos -> 403 admin_required
+    post projects_path,
+      params: { name: "No permitido", status: "active" },
+      headers: auth_headers.merge("X-Organization-Id" => org2.id.to_s),
+      as: :json
+    assert_response :forbidden
+    assert_equal "admin_required", response.parsed_body["code"]
+
+    # Header X-Organization-Id de organización ajena -> 403 organization_membership_invalid
+    get projects_path, headers: auth_headers.merge("X-Organization-Id" => org_ajena.id.to_s), as: :json
+    assert_response :forbidden
+    assert_equal "organization_membership_invalid", response.parsed_body["code"]
   end
 end

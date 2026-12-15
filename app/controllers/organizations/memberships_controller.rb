@@ -15,23 +15,23 @@ module Organizations
     def update
       if params[:role].present?
         unless Membership::ROLES.include?(params[:role])
-          render json: { error: "rol inválido" }, status: :unprocessable_entity
+          render_error("rol inválido", status: :unprocessable_entity, code: "invalid_role")
           return
         end
 
         unless @current_membership.can_assign_role?(params[:role])
-          render json: { error: "no tienes permiso para asignar este rol" }, status: :forbidden
+          render_error("no tienes permiso para asignar este rol", status: :forbidden, code: "role_assignment_forbidden")
           return
         end
 
         if @membership.owner? && params[:role] != "owner" && !@organization.has_multiple_owners?
-          render json: { error: "no se puede degradar al único owner" }, status: :forbidden
+          render_error("no se puede degradar al único owner", status: :forbidden, code: "last_owner_required")
           return
         end
       end
 
       if params[:state].present? && !Membership::STATES.include?(params[:state])
-        render json: { error: "estado inválido" }, status: :unprocessable_entity
+        render_error("estado inválido", status: :unprocessable_entity, code: "invalid_state")
         return
       end
 
@@ -44,7 +44,7 @@ module Organizations
 
     def destroy
       if @membership.owner? && !@organization.has_multiple_owners?
-        render json: { error: "no se puede expulsar al único owner" }, status: :forbidden
+        render_error("no se puede expulsar al único owner", status: :forbidden, code: "last_owner_required")
         return
       end
 
@@ -54,12 +54,12 @@ module Organizations
 
     def leave
       unless @current_membership
-        render json: { error: "no eres miembro de esta organización" }, status: :not_found
+        render_error("no eres miembro de esta organización", status: :not_found, code: "membership_not_found")
         return
       end
 
       if @current_membership.owner? && !@organization.has_multiple_owners?
-        render json: { error: "no puedes salir siendo el único owner. Transfiere la propiedad primero" }, status: :forbidden
+        render_error("no puedes salir siendo el único owner. Transfiere la propiedad primero", status: :forbidden, code: "last_owner_required")
         return
       end
 
@@ -69,13 +69,13 @@ module Organizations
 
     def transfer_ownership
       unless @current_membership.owner?
-        render json: { error: "no eres el owner actual" }, status: :forbidden
+        render_error("no eres el owner actual", status: :forbidden, code: "owner_required")
         return
       end
 
       new_owner_membership = @organization.memberships.active.find_by(user_id: params[:new_owner_id], role: "admin")
       unless new_owner_membership
-        render json: { error: "el nuevo owner debe ser un admin activo de la organización" }, status: :unprocessable_entity
+        render_error("el nuevo owner debe ser un admin activo de la organización", status: :unprocessable_entity, code: "invalid_new_owner")
         return
       end
 
@@ -106,27 +106,27 @@ module Organizations
       @organization = Organization.active.find_by(id: org_id)
       return if @organization
 
-      render json: { error: "organización no encontrada" }, status: :not_found
+      render_error("organización no encontrada", status: :not_found, code: "organization_not_found")
     end
 
     def ensure_membership_in_org
       @current_membership = current_user.memberships.active.find_by(organization: @organization)
       return if @current_membership
 
-      render json: { error: "no perteneces a esta organización" }, status: :forbidden
+      render_error("no perteneces a esta organización", status: :forbidden, code: "organization_forbidden")
     end
 
     def set_membership
       @membership = @organization.memberships.find_by(id: params[:id])
       return if @membership
 
-      render json: { error: "membresía no encontrada" }, status: :not_found
+      render_error("membresía no encontrada", status: :not_found, code: "membership_not_found")
     end
 
     def ensure_can_manage
       return if @current_membership&.can_manage?(@membership)
 
-      render json: { error: "no puedes gestionar esta membresía" }, status: :forbidden
+      render_error("no puedes gestionar esta membresía", status: :forbidden, code: "membership_management_forbidden")
     end
 
     def membership_params

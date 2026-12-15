@@ -34,6 +34,8 @@ JWT_ACCESS_TOKEN_TTL=15m
 JWT_REFRESH_TOKEN_TTL=30d
 RATE_LIMIT_LOGIN_PER_MINUTE=5
 RATE_LIMIT_REGISTER_PER_HOUR=3
+RATE_LIMIT_FORGOT_PASSWORD_PER_HOUR=2
+RATE_LIMIT_RESET_PASSWORD_PER_HOUR=5
 PASSWORD_MIN_LENGTH=12
 DEFAULT_FROM_EMAIL=tu-email@dominio.com
 SMTP_USERNAME=tu-usuario-smtp
@@ -69,7 +71,7 @@ La API utiliza autenticación basada en JWT (JSON Web Tokens). No hay sesiones d
    POST /auth/register
    { "email": "usuario@ejemplo.com", "password": "TestPassword123!" }
    ```
-   Respuesta: 201 Created con `user_id`, `email`, y `verification_token`.
+   Respuesta: 201 Created con `message`, `user_id` y `email` (el token de verificación se envía únicamente por email).
 
 2. **Verificar email**: `POST /auth/verify_email`
    ```json
@@ -80,19 +82,26 @@ La API utiliza autenticación basada en JWT (JSON Web Tokens). No hay sesiones d
 3. **Login**: `POST /auth/login`
    ```json
    POST /auth/login
-   { "email": "usuario@ejemplo.com", "password": "TestPassword123!" }
+   { "email": "usuario@ejemplo.com", "password": "TestPassword123!", "organization_id": 1 }
    ```
-   Respuesta: 200 OK con `access_token`, `refresh_token`, `expires_in`.
+   Respuesta: 200 OK con `access_token`, `refresh_token`, `expires_in`, `organization_id` y `organization_selection_required`.
 
-4. **Usar el token**: Incluye el token en el header de todas las peticiones autenticadas:
+   **Selección de organización activa:**
+   - Si se envía `organization_id` (o el header `X-Organization-Id`), se valida la membresía activa y se emite el token acotado a esa organización (`organization_selection_required: false`).
+   - Si no se especifica y el usuario tiene **una única organización activa**, se selecciona automáticamente.
+   - Si el usuario pertenece a **múltiples organizaciones**, no se elige ninguna implícitamente: el token se emite con `organization_id: null` y `organization_selection_required: true`. Luego el cliente puede listar `/organizations` y llamar a `POST /organizations/:id/switch` o enviar el header `X-Organization-Id` en cada petición.
+   - Si el usuario aún no pertenece a ninguna organización, recibe `organization_id: null` y puede crear su primera organización o aceptar una invitación.
+
+4. **Usar el token**: Incluye el token en el header de todas las peticiones autenticadas (y opcionalmente `X-Organization-Id` para operar sobre una organización específica):
    ```
    Authorization: Bearer <access_token>
+   X-Organization-Id: <organization_id>
    ```
 
 5. **Refrescar token**: `POST /auth/refresh`
    ```json
    POST /auth/refresh
-   { "refresh_token": "refresh-token-del-login" }
+   { "refresh_token": "refresh-token-del-login", "organization_id": 1 }
    ```
 
 6. **Logout**: `DELETE /auth/logout`
@@ -144,6 +153,7 @@ curl -X GET http://localhost:3000/organizations \
 | POST | /auth/refresh | Refrescar access token | No |
 | POST | /auth/forgot_password | Solicitar reset de contraseña | No |
 | POST | /auth/reset_password | Restablecer contraseña con token | No |
+| PATCH | /auth/password | Cambiar contraseña autenticada (revoca refresh tokens) | Sí (Bearer) |
 | POST | /auth/verify_email | Verificar email con token | No |
 | POST | /auth/resend_verification | Reenviar email de verificación | No |
 | POST | /auth/unlock_account | Desbloquear cuenta con token | No |
@@ -178,13 +188,30 @@ curl -X GET http://localhost:3000/organizations \
 | PATCH | /organizations/:id/settings/:key | Actualizar un setting | owner/admin |
 | POST | /organizations/:id/settings/:key/reset | Resetear a valor por defecto | owner/admin |
 
+## Contrato de errores
+
+Todos los endpoints (incluyendo rate limiting y autenticación JWT) responden con un formato JSON uniforme:
+
+```json
+{
+  "error": "Mensaje descriptivo",
+  "code": "codigo_estandar_snake_case",
+  "errors": ["Detalle de validación 1", "Detalle de validación 2"]
+}
+```
+
+- `error`: mensaje principal.
+- `code`: código estable en `snake_case` para manejo programático en el cliente.
+- `errors`: presente en errores de validación (`422 Unprocessable Entity`).
+
 ## Seguridad
 
+- **Política anti-enumeración en auth**: `POST /auth/login` devuelve `401 Unauthorized` (`code: "invalid_credentials"`) de forma uniforme ante credenciales inválidas, cuenta bloqueada o email no verificado; `POST /auth/refresh` devuelve `401 Unauthorized` (`code: "invalid_refresh_token"`) si el token es inválido/expirado o la cuenta está bloqueada/no verificada. El motivo real queda registrado únicamente en `audit_logs`.
 - **Aislamiento de datos**: Todos los recursos están aislados por `organization_id`. Un usuario no puede acceder a recursos de otra organización.
-- **Rate limiting**: Los endpoints de autenticación tienen límites estrictos por IP. Los endpoints autenticados tienen límites por usuario.
+- **Rate limiting**: Los endpoints de autenticación tienen límites estrictos por IP (`RATE_LIMIT_LOGIN_PER_MINUTE`, `RATE_LIMIT_REGISTER_PER_HOUR`, `RATE_LIMIT_REFRESH_PER_MINUTE`, `RATE_LIMIT_FORGOT_PASSWORD_PER_HOUR`, `RATE_LIMIT_RESET_PASSWORD_PER_HOUR`). Los endpoints autenticados tienen límites por usuario.
 - **Auditoría**: Todas las mutaciones importantes (login, logout, cambio de rol, creación de organización, etc.) se registran en `audit_logs`.
-- **Contraseñas**: Mínimo 12 caracteres, requiere mayúscula, minúscula, número y caracter especial. No se permiten contraseñas comprometidas (HaveIBeenPwned) ni reutilizar las últimas 5.
-- **Auditoría de seguridad**: Se registran eventos como `failed_login`, `account_locked`, `password_changed`, `password_reset_completed`, `email_verified`, `email_changed`, `token_revoked`, `rate_limit_exceeded`.
+- **Contraseñas**: Mínimo 12 caracteres, requiere mayúscula, minúscula, número y caracter especial. No se permiten reutilizar las últimas 5 contraseñas.
+- **Auditoría de seguridad**: Se registran eventos como `failed_login`, `failed_refresh`, `account_locked`, `password_changed`, `password_reset_completed`, `email_verified`, `token_revoked`, `rate_limit_exceeded`.
 
 ## Testing
 

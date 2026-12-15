@@ -42,13 +42,15 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     assert_equal "Invalid credentials", response.parsed_body["error"]
   end
 
-  test "9.1 login sin email verificado devuelve 403" do
-    create(:user, email: "unverified@test.com", password: "TestPassword123!", email_verified: false)
+  test "9.1 login sin email verificado devuelve 401 genérico sin revelar estado" do
+    user = create(:user, email: "unverified@test.com", password: "TestPassword123!", email_verified: false)
 
     post auth_login_path, params: { email: "unverified@test.com", password: "TestPassword123!" }, as: :json
 
-    assert_response :forbidden
-    assert_equal "Email verification required", response.parsed_body["error"]
+    assert_response :unauthorized
+    assert_equal "Invalid credentials", response.parsed_body["error"]
+    assert_equal "invalid_credentials", response.parsed_body["code"]
+    assert_equal "email_not_verified", AuditLog.where(action: "failed_login", actor: user).last&.metadata&.dig("reason")
   end
 
   test "9.1 registro exitoso crea usuario sin exponer verification_token" do
@@ -76,10 +78,11 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     assert_response :created
   end
 
-  test "9.1 token JWT inválido o expirado devuelve 401 sin doble render" do
+  test "9.1 token JWT inválido o expirado devuelve 401 sin doble render y con code" do
     get organizations_path, headers: auth_headers("invalid.jwt.token"), as: :json
     assert_response :unauthorized
     assert_equal "Invalid token", response.parsed_body["error"]
+    assert_equal "invalid_token", response.parsed_body["code"]
   end
 
   test "9.1 logout no revoca el refresh token de otro usuario" do
@@ -119,9 +122,56 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     assert_not_equal refresh_token, json["refresh_token"] # rotated
   end
 
-  test "9.1 refresh token inválido devuelve 401" do
+  test "9.1 refresh token inválido o reutilizado devuelve 401 con code uniforme" do
     post auth_refresh_path, params: { refresh_token: "invalid-token" }, as: :json
     assert_response :unauthorized
+    assert_equal "invalid_refresh_token", response.parsed_body["code"]
+
+    user = create_user_with_membership(email: "replay@test.com")
+    login_user(user)
+    first_refresh = response.parsed_body["refresh_token"]
+
+    post auth_refresh_path, params: { refresh_token: first_refresh }, as: :json
+    assert_response :success
+
+    post auth_refresh_path, params: { refresh_token: first_refresh }, as: :json
+    assert_response :unauthorized
+    assert_equal "invalid_refresh_token", response.parsed_body["code"]
+  end
+
+  test "9.1 refresh con cuenta bloqueada devuelve 401 genérico sin revelar estado" do
+    user = create_user_with_membership(email: "refresh_locked@test.com")
+    login_user(user)
+    refresh_token = response.parsed_body["refresh_token"]
+    user.lock_account!
+
+    post auth_refresh_path, params: { refresh_token: refresh_token }, as: :json
+    assert_response :unauthorized
+    assert_equal "Invalid or expired refresh token", response.parsed_body["error"]
+    assert_equal "invalid_refresh_token", response.parsed_body["code"]
+  end
+
+  test "9.1 refresh de usuario multi-organización respeta selección explícita" do
+    org1 = create(:organization)
+    org2 = create(:organization)
+    user = create(:user, email: "refresh_multi@test.com", password: "TestPassword123!", email_verified: true)
+    create(:membership, user: user, organization: org1, role: "owner", state: "active")
+    create(:membership, user: user, organization: org2, role: "member", state: "active")
+
+    post auth_login_path, params: { email: user.email, password: "TestPassword123!", organization_id: org1.id }, as: :json
+    assert_response :success
+    refresh_token = response.parsed_body["refresh_token"]
+
+    post auth_refresh_path, params: { refresh_token: refresh_token }, as: :json
+    assert_response :success
+    assert_nil response.parsed_body["organization_id"]
+    assert_equal true, response.parsed_body["organization_selection_required"]
+
+    next_refresh = response.parsed_body["refresh_token"]
+    post auth_refresh_path, params: { refresh_token: next_refresh, organization_id: org2.id }, as: :json
+    assert_response :success
+    assert_equal org2.id, response.parsed_body["organization_id"]
+    assert_equal false, response.parsed_body["organization_selection_required"]
   end
 
   # --- 9.2: Rate limiting ---
@@ -139,10 +189,12 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     assert user.locked?
     assert user.failed_login_attempts >= 5
 
-    # El siguiente intento con credenciales correctas debería fallar porque la cuenta está bloqueada
+    # El siguiente intento con credenciales correctas debería fallar con 401 genérico sin revelar bloqueo
     post auth_login_path, params: { email: user.email, password: "TestPassword123!" }, as: :json
-    assert_response :forbidden
-    assert_equal "Account locked", response.parsed_body["error"]
+    assert_response :unauthorized
+    assert_equal "Invalid credentials", response.parsed_body["error"]
+    assert_equal "invalid_credentials", response.parsed_body["code"]
+    assert_equal "account_locked", AuditLog.where(action: "failed_login", actor: user).last&.metadata&.dig("reason")
   end
 
   test "9.2 rate limiting en registro (3 por hora por IP)" do
@@ -184,19 +236,24 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     assert_not_nil user.locked_at
   end
 
-  test "9.4 cuenta bloqueada no puede hacer login" do
+  test "9.4 cuenta bloqueada no puede hacer login y devuelve 401 genérico" do
     user = create_user_with_membership(email: "locked@test.com")
     user.update!(locked_at: Time.current, failed_login_attempts: 5)
 
     post auth_login_path, params: { email: user.email, password: "TestPassword123!" }, as: :json
-    assert_response :forbidden
-    assert_equal "Account locked", response.parsed_body["error"]
+    assert_response :unauthorized
+    assert_equal "Invalid credentials", response.parsed_body["error"]
+    assert_equal "invalid_credentials", response.parsed_body["code"]
   end
 
-  test "9.4 desbloqueo de cuenta con token válido funciona" do
+  test "9.4 desbloqueo de cuenta con token válido funciona y rechaza token expirado con code" do
     user = create_user_with_membership(email: "unlock@test.com")
     user.update!(locked_at: Time.current, failed_login_attempts: 5)
     raw_token = user.generate_unlock_token!
+
+    post auth_unlock_account_path, params: { unlock_token: "invalido" }, as: :json
+    assert_response :unprocessable_entity
+    assert_equal "invalid_unlock_token", response.parsed_body["code"]
 
     post auth_unlock_account_path, params: { unlock_token: raw_token }, as: :json
     assert_response :success
@@ -219,12 +276,13 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
 
   # --- 9.5: Email verification ---
 
-  test "9.5 usuario no verificado no puede acceder a endpoints protegidos" do
+  test "9.5 usuario no verificado no puede obtener token en login" do
     user = create(:user, email: "unverified2@test.com", password: "TestPassword123!", email_verified: false)
 
     post auth_login_path, params: { email: user.email, password: "TestPassword123!" }, as: :json
-    assert_response :forbidden
-    assert_equal "Email verification required", response.parsed_body["error"]
+    assert_response :unauthorized
+    assert_equal "Invalid credentials", response.parsed_body["error"]
+    assert_equal "invalid_credentials", response.parsed_body["code"]
   end
 
   test "9.5 verificar email activa la cuenta" do
@@ -239,13 +297,14 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
     assert user.email_verified
   end
 
-  test "9.5 token de verificación expirado es rechazado" do
+  test "9.5 token de verificación expirado es rechazado con code uniforme" do
     user = create(:user, email: "expired@test.com", password: "TestPassword123!", email_verified: false)
     token = user.generate_email_verification_token!
     user.update!(email_verification_sent_at: 25.hours.ago)
 
     post auth_verify_email_path, params: { verification_token: token }, as: :json
     assert_response :unprocessable_entity
+    assert_equal "invalid_verification_token", response.parsed_body["code"]
   end
 
   # --- 9.6: Password reset ---
@@ -393,5 +452,92 @@ class AuthSecurityTest < ActionDispatch::IntegrationTest
 
     log = AuditLog.where(action: "password_changed", actor: user).last
     assert_not_nil log
+  end
+
+  test "9.10 token JWT expirado devuelve 401 con code token_expired sin doble render" do
+    user = create_user_with_membership(email: "expired_jwt@test.com")
+    expired_payload = {
+      sub: user.id,
+      org: user.memberships.first.organization_id,
+      iat: 2.hours.ago.to_i,
+      exp: 1.hour.ago.to_i,
+      jti: SecureRandom.uuid
+    }
+    expired_token = JWT.encode(expired_payload, RodauthConfig::JWT_SECRET_KEY, "HS256")
+
+    get organizations_path, headers: auth_headers(expired_token), as: :json
+    assert_response :unauthorized
+    assert_equal "Token expired", response.parsed_body["error"]
+    assert_equal "token_expired", response.parsed_body["code"]
+  end
+
+  test "9.10 token JWT de usuario inexistente devuelve 401 con code invalid_token" do
+    orphan_payload = {
+      sub: 999_999,
+      org: nil,
+      iat: Time.current.to_i,
+      exp: 15.minutes.from_now.to_i,
+      jti: SecureRandom.uuid
+    }
+    orphan_token = JWT.encode(orphan_payload, RodauthConfig::JWT_SECRET_KEY, "HS256")
+
+    get organizations_path, headers: auth_headers(orphan_token), as: :json
+    assert_response :unauthorized
+    assert_equal "Invalid token", response.parsed_body["error"]
+    assert_equal "invalid_token", response.parsed_body["code"]
+  end
+
+  test "9.11 resend_verification envía correo solo si el usuario existe y no está verificado" do
+    unverified = create(:user, email: "resend_unverified@test.com", password: "TestPassword123!", email_verified: false)
+    verified = create(:user, email: "resend_verified@test.com", password: "TestPassword123!", email_verified: true)
+
+    assert_difference "ActionMailer::Base.deliveries.size", 1 do
+      post auth_resend_verification_path, params: { email: unverified.email }, as: :json
+    end
+    assert_response :success
+    assert_equal "If the email exists and is unverified, a verification email has been sent", response.parsed_body["message"]
+
+    assert_no_difference "ActionMailer::Base.deliveries.size" do
+      post auth_resend_verification_path, params: { email: verified.email }, as: :json
+    end
+    assert_response :success
+    assert_equal "If the email exists and is unverified, a verification email has been sent", response.parsed_body["message"]
+
+    assert_no_difference "ActionMailer::Base.deliveries.size" do
+      post auth_resend_verification_path, params: { email: "nadie@test.com" }, as: :json
+    end
+    assert_response :success
+    assert_equal "If the email exists and is unverified, a verification email has been sent", response.parsed_body["message"]
+  end
+
+  test "9.12 intentos fallidos sobre cuenta ya bloqueada no reenvían correos duplicados de desbloqueo" do
+    user = create_user_with_membership(email: "no_unlock_spam@test.com")
+
+    assert_difference "ActionMailer::Base.deliveries.size", 1 do
+      RodauthConfig::LOCKOUT_MAX_ATTEMPTS.times do
+        post auth_login_path, params: { email: user.email, password: "WrongPassword!" }, as: :json
+        assert_response :unauthorized
+      end
+    end
+
+    assert_no_difference "ActionMailer::Base.deliveries.size" do
+      post auth_login_path, params: { email: user.email, password: "WrongPassword!" }, as: :json
+      assert_response :unauthorized
+    end
+  end
+
+  test "9.13 refresh sin refresh_token devuelve 422 y con usuario no verificado devuelve 401 genérico" do
+    post auth_refresh_path, params: {}, as: :json
+    assert_response :unprocessable_entity
+    assert_equal "refresh_token_required", response.parsed_body["code"]
+
+    user = create(:user, email: "refresh_unverified@test.com", password: "TestPassword123!", email_verified: false)
+    raw_refresh = RefreshToken.create_for_user(user: user)
+
+    post auth_refresh_path, params: { refresh_token: raw_refresh }, as: :json
+    assert_response :unauthorized
+    assert_equal "Invalid or expired refresh token", response.parsed_body["error"]
+    assert_equal "invalid_refresh_token", response.parsed_body["code"]
+    assert_equal "email_not_verified", AuditLog.where(action: "failed_refresh", actor: user).last&.metadata&.dig("reason")
   end
 end

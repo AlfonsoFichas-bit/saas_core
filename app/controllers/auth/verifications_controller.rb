@@ -9,7 +9,7 @@ class Auth::VerificationsController < ApplicationController
     user = User.find_by_verification_token(token)
 
     unless user && user.email_verification_sent_at.present? && user.email_verification_sent_at > 24.hours.ago
-      render json: { error: "Invalid or expired verification token" }, status: :unprocessable_entity
+      render_error("Invalid or expired verification token", status: :unprocessable_entity, code: "invalid_verification_token")
       return
     end
 
@@ -22,7 +22,7 @@ class Auth::VerificationsController < ApplicationController
     AuditLog.log!(
       action: "email_verified",
       actor: user,
-      organization: user.memberships.active.joins(:organization).merge(Organization.active).order(:created_at).first&.organization,
+      organization: user.single_active_organization,
       metadata: {
         resource_type: "User",
         resource_id: user.id,

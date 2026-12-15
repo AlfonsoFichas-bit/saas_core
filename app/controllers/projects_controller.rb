@@ -44,20 +44,20 @@ class ProjectsController < ApplicationController
     @project = Current.organization.projects.not_deleted.find_by(id: params[:id])
     return if @project
 
-    render json: { error: "proyecto no encontrado" }, status: :not_found
+    render_error("proyecto no encontrado", status: :not_found, code: "project_not_found")
   end
 
   def ensure_membership
     @current_membership = current_user.memberships.active.find_by(organization: Current.organization)
     return if @current_membership
 
-    render json: { error: "no perteneces a esta organización" }, status: :forbidden
+    render_error("no perteneces a esta organización", status: :forbidden, code: "organization_forbidden")
   end
 
   def ensure_owner_or_admin
     return if @current_membership&.admin?
 
-    render json: { error: "se requiere ser admin o owner" }, status: :forbidden
+    render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
   end
 
   def project_params

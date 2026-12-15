@@ -12,22 +12,22 @@ module Organizations
       role = params[:role].presence || "member"
 
       unless Membership::ROLES.include?(role)
-        render json: { error: "rol inválido" }, status: :unprocessable_entity
+        render_error("rol inválido", status: :unprocessable_entity, code: "invalid_role")
         return
       end
 
       unless @current_membership.can_assign_role?(role)
-        render json: { error: "no tienes permiso para invitar con este rol" }, status: :forbidden
+        render_error("no tienes permiso para invitar con este rol", status: :forbidden, code: "role_assignment_forbidden")
         return
       end
 
       if Invitation.pending.exists?(organization: @organization, email: email)
-        render json: { error: "ya existe una invitación pendiente para este email" }, status: :unprocessable_entity
+        render_error("ya existe una invitación pendiente para este email", status: :unprocessable_entity, code: "invitation_already_pending")
         return
       end
 
       if User.find_by(email: email)&.memberships&.active&.exists?(organization: @organization)
-        render json: { error: "el usuario ya es miembro de esta organización" }, status: :unprocessable_entity
+        render_error("el usuario ya es miembro de esta organización", status: :unprocessable_entity, code: "already_member")
         return
       end
 
@@ -60,28 +60,28 @@ module Organizations
 
     def accept
       if @invitation.accepted?
-        render json: { error: "invitación ya aceptada" }, status: :unprocessable_entity
+        render_error("invitación ya aceptada", status: :unprocessable_entity, code: "invitation_already_accepted")
         return
       end
 
       if @invitation.expired?
-        render json: { error: "invitación expirada" }, status: :unprocessable_entity
+        render_error("invitación expirada", status: :unprocessable_entity, code: "invitation_expired")
         return
       end
 
       unless @invitation.organization.active?
-        render json: { error: "la organización ya no está activa" }, status: :unprocessable_entity
+        render_error("la organización ya no está activa", status: :unprocessable_entity, code: "organization_inactive")
         return
       end
 
       unless current_user.email.casecmp?(@invitation.email)
-        render json: { error: "esta invitación pertenece a otro correo electrónico" }, status: :forbidden
+        render_error("esta invitación pertenece a otro correo electrónico", status: :forbidden, code: "invitation_email_mismatch")
         return
       end
 
       existing_membership = current_user.memberships.find_by(organization: @invitation.organization)
       if existing_membership&.state == "active"
-        render json: { error: "ya eres miembro de esta organización" }, status: :unprocessable_entity
+        render_error("ya eres miembro de esta organización", status: :unprocessable_entity, code: "already_member")
         return
       end
 
@@ -125,21 +125,21 @@ module Organizations
       @organization = Organization.active.find_by(id: org_id)
       return if @organization
 
-      render json: { error: "organización no encontrada" }, status: :not_found
+      render_error("organización no encontrada", status: :not_found, code: "organization_not_found")
     end
 
     def ensure_admin_or_owner
       @current_membership = current_user.memberships.active.find_by(organization: @organization, role: %w[owner admin])
       return if @current_membership
 
-      render json: { error: "se requiere ser admin o owner" }, status: :forbidden
+      render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
     end
 
     def set_invitation
       @invitation = @organization.invitations.find_by(id: params[:id])
       return if @invitation
 
-      render json: { error: "invitación no encontrada" }, status: :not_found
+      render_error("invitación no encontrada", status: :not_found, code: "invitation_not_found")
     end
 
     def set_invitation_by_token

@@ -10,22 +10,48 @@ class Auth::SessionsController < ApplicationController
 
     if user&.authenticate(params[:password])
       if user.locked?
-        render json: { error: "Account locked" }, status: :forbidden
+        AuditLog.log!(
+          action: "failed_login",
+          actor: user,
+          organization: single_active_membership(user)&.organization,
+          metadata: {
+            resource_type: "User",
+            resource_id: user.id,
+            email: user.email,
+            ip: request.ip,
+            reason: "account_locked"
+          }
+        )
+        render_error("Invalid credentials", status: :unauthorized, code: "invalid_credentials")
         return
       end
 
       unless user.email_verified
-        render json: { error: "Email verification required" }, status: :forbidden
+        AuditLog.log!(
+          action: "failed_login",
+          actor: user,
+          organization: single_active_membership(user)&.organization,
+          metadata: {
+            resource_type: "User",
+            resource_id: user.id,
+            email: user.email,
+            ip: request.ip,
+            reason: "email_not_verified"
+          }
+        )
+        render_error("Invalid credentials", status: :unauthorized, code: "invalid_credentials")
         return
       end
 
       user.reset_failed_attempts!
 
-      membership = resolve_membership(user, params[:organization_id])
-      if params[:organization_id].present? && membership.nil?
-        render json: { error: "No active organization membership" }, status: :forbidden
+      org_context = resolve_organization_context(user, requested_organization_id)
+      if org_context[:invalid]
+        render_error("No active organization membership", status: :forbidden, code: "organization_membership_invalid")
         return
       end
+
+      membership = org_context[:membership]
 
       refresh_token = RefreshToken.create_for_user(
         user: user,
@@ -54,20 +80,22 @@ class Auth::SessionsController < ApplicationController
         access_token: access_token,
         refresh_token: refresh_token,
         expires_in: RodauthConfig::JWT_ACCESS_TOKEN_TTL.to_i,
-        organization_id: membership&.organization_id
+        organization_id: membership&.organization_id,
+        organization_selection_required: org_context[:selection_required]
       }
     else
       if user
+        was_locked = user.locked?
         user.increment_failed_attempts!
 
-        if user.locked?
+        if user.locked? && !was_locked
           unlock_token = user.generate_unlock_token!
           AuthenticationMailer.unlock_account(user: user, token: unlock_token).deliver_later
 
           AuditLog.log!(
             action: "account_locked",
             actor: user,
-            organization: default_active_membership(user)&.organization,
+            organization: single_active_membership(user)&.organization,
             metadata: {
               resource_type: "User",
               resource_id: user.id,
@@ -90,7 +118,7 @@ class Auth::SessionsController < ApplicationController
         }
       )
 
-      render json: { error: "Invalid credentials" }, status: :unauthorized
+      render_error("Invalid credentials", status: :unauthorized, code: "invalid_credentials")
     end
   end
 
@@ -98,29 +126,42 @@ class Auth::SessionsController < ApplicationController
     refresh_token = params[:refresh_token].presence
 
     unless refresh_token
-      render json: { error: "refresh_token required" }, status: :unprocessable_entity
+      render_error("refresh_token required", status: :unprocessable_entity, code: "refresh_token_required")
       return
     end
 
     stored_token = RefreshToken.find_by_token(refresh_token)
 
     unless stored_token&.active?
-      render json: { error: "Invalid or expired refresh token" }, status: :unauthorized
+      render_error("Invalid or expired refresh token", status: :unauthorized, code: "invalid_refresh_token")
       return
     end
 
     user = stored_token.user
 
-    if user.locked?
-      render json: { error: "Account locked" }, status: :forbidden
+    if user.locked? || !user.email_verified
+      AuditLog.log!(
+        action: "failed_refresh",
+        actor: user,
+        organization: single_active_membership(user)&.organization,
+        metadata: {
+          resource_type: "User",
+          resource_id: user.id,
+          ip: request.ip,
+          reason: user.locked? ? "account_locked" : "email_not_verified"
+        }
+      )
+      render_error("Invalid or expired refresh token", status: :unauthorized, code: "invalid_refresh_token")
       return
     end
 
-    membership = resolve_membership(user, params[:organization_id])
-    if params[:organization_id].present? && membership.nil?
-      render json: { error: "User has no active organization membership" }, status: :forbidden
+    org_context = resolve_organization_context(user, requested_organization_id)
+    if org_context[:invalid]
+      render_error("User has no active organization membership", status: :forbidden, code: "organization_membership_invalid")
       return
     end
+
+    membership = org_context[:membership]
 
     new_token = nil
     ActiveRecord::Base.transaction do
@@ -152,7 +193,8 @@ class Auth::SessionsController < ApplicationController
       access_token: access_token,
       refresh_token: new_token,
       expires_in: RodauthConfig::JWT_ACCESS_TOKEN_TTL.to_i,
-      organization_id: membership&.organization_id
+      organization_id: membership&.organization_id,
+      organization_selection_required: org_context[:selection_required]
     }
   end
 
@@ -183,16 +225,37 @@ class Auth::SessionsController < ApplicationController
 
   private
 
-  def default_active_membership(user)
-    user.memberships.active.joins(:organization).merge(Organization.active).order(:created_at).first
+  def requested_organization_id
+    params[:organization_id].presence || request.headers["X-Organization-Id"].presence
   end
 
-  def resolve_membership(user, requested_org_id)
-    scope = user.memberships.active.joins(:organization).merge(Organization.active)
+  def active_memberships_scope(user)
+    user.memberships.active.joins(:organization).merge(Organization.active)
+  end
+
+  def single_active_membership(user)
+    memberships = active_memberships_scope(user).order(:created_at).limit(2).to_a
+    memberships.size == 1 ? memberships.first : nil
+  end
+
+  def resolve_organization_context(user, requested_org_id)
+    scope = active_memberships_scope(user)
+
     if requested_org_id.present?
-      scope.find_by(organization_id: requested_org_id)
+      membership = scope.find_by(organization_id: requested_org_id)
+      return { membership: nil, selection_required: false, invalid: true } if membership.nil?
+
+      return { membership: membership, selection_required: false, invalid: false }
+    end
+
+    memberships = scope.order(:created_at).limit(2).to_a
+    case memberships.size
+    when 0
+      { membership: nil, selection_required: false, invalid: false }
+    when 1
+      { membership: memberships.first, selection_required: false, invalid: false }
     else
-      scope.order(:created_at).first
+      { membership: nil, selection_required: true, invalid: false }
     end
   end
 end

@@ -51,6 +51,11 @@ class User < ApplicationRecord
     organizations.active.merge(Membership.active)
   end
 
+  def single_active_organization
+    active = memberships.active.joins(:organization).merge(Organization.active).limit(2).to_a
+    active.size == 1 ? active.first.organization : nil
+  end
+
   def membership_for(organization)
     memberships.find_by(organization: organization)
   end

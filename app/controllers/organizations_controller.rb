@@ -44,7 +44,7 @@ class OrganizationsController < ApplicationController
     membership = current_user.memberships.active.find_by(organization: organization) if organization
 
     unless membership
-      render json: { error: "no perteneces a esa organización" }, status: :forbidden
+      render_error("no perteneces a esa organización", status: :forbidden, code: "organization_forbidden")
       return
     end
 
@@ -67,26 +67,26 @@ class OrganizationsController < ApplicationController
     @organization = Organization.active.find_by(id: params[:id])
     return if @organization
 
-    render json: { error: "organización no encontrada" }, status: :not_found
+    render_error("organización no encontrada", status: :not_found, code: "organization_not_found")
   end
 
   def ensure_membership
     @current_membership = current_user.memberships.active.find_by(organization: @organization)
     return if @current_membership
 
-    render json: { error: "no perteneces a esta organización" }, status: :forbidden
+    render_error("no perteneces a esta organización", status: :forbidden, code: "organization_forbidden")
   end
 
   def ensure_owner_or_admin
     return if @current_membership&.admin?
 
-    render json: { error: "se requiere ser admin o owner" }, status: :forbidden
+    render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
   end
 
   def ensure_owner
     return if @current_membership&.owner?
 
-    render json: { error: "se requiere ser owner" }, status: :forbidden
+    render_error("se requiere ser owner", status: :forbidden, code: "owner_required")
   end
 
   def organization_params

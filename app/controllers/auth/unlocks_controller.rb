@@ -9,7 +9,7 @@ class Auth::UnlocksController < ApplicationController
     user = User.find_by_unlock_token(token)
 
     unless user && user.locked? && user.unlock_sent_at.present? && user.unlock_sent_at > 24.hours.ago
-      render json: { error: "Invalid or expired unlock token" }, status: :unprocessable_entity
+      render_error("Invalid or expired unlock token", status: :unprocessable_entity, code: "invalid_unlock_token")
       return
     end
 
@@ -18,7 +18,7 @@ class Auth::UnlocksController < ApplicationController
     AuditLog.log!(
       action: "account_unlocked",
       actor: user,
-      organization: user.memberships.active.joins(:organization).merge(Organization.active).order(:created_at).first&.organization,
+      organization: user.single_active_organization,
       metadata: {
         resource_type: "User",
         resource_id: user.id,
