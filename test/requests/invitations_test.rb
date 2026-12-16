@@ -279,7 +279,7 @@ class InvitationsTest < ActionDispatch::IntegrationTest
       create(:invitation, organization: org, email: "pag_inv_#{i}@ejemplo.com", role: "member", invited_by: owner)
     end
 
-    get organization_invitations_path(org), params: { page: 2, per_page: 2 }, headers: auth_headers, as: :json
+    get organization_invitations_path(org), params: { page: 2, per_page: 2 }, headers: auth_headers
     assert_response :success
 
     json = response.parsed_body

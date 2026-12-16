@@ -256,7 +256,7 @@ class ProjectsTest < ActionDispatch::IntegrationTest
     login_as_owner(org)
     5.times { |i| create(:project, organization: org, name: "Proyecto #{i + 1}") }
 
-    get projects_path, params: { page: 2, per_page: 2 }, headers: auth_headers, as: :json
+    get projects_path, params: { page: 2, per_page: 2 }, headers: auth_headers
     assert_response :success
 
     json = response.parsed_body

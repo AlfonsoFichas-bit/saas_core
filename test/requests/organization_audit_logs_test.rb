@@ -86,7 +86,7 @@ class OrganizationAuditLogsTest < ActionDispatch::IntegrationTest
     log3 = AuditLog.create!(action: "create", actor: owner, organization: org, metadata: {}, created_at: t3)
 
     # Paginación básica
-    get organization_audit_logs_path(org), params: { page: 2, per_page: 2 }, headers: headers, as: :json
+    get organization_audit_logs_path(org), params: { page: 2, per_page: 2 }, headers: headers
     assert_response :success
     assert_equal [log1.id], response.parsed_body["data"].map { |l| l["id"] }
     assert_equal 2, response.parsed_body.dig("meta", "page")
@@ -95,12 +95,12 @@ class OrganizationAuditLogsTest < ActionDispatch::IntegrationTest
     assert_equal 2, response.parsed_body.dig("meta", "total_pages")
 
     # Clamp per_page máximo a 100
-    get organization_audit_logs_path(org), params: { per_page: 500 }, headers: headers, as: :json
+    get organization_audit_logs_path(org), params: { per_page: 500 }, headers: headers
     assert_response :success
     assert_equal 100, response.parsed_body.dig("meta", "per_page")
 
     # Filtro por event y por query param action (sin colisionar con params[:action] de Rails)
-    get organization_audit_logs_path(org), params: { event: "update" }, headers: headers, as: :json
+    get organization_audit_logs_path(org), params: { event: "update" }, headers: headers
     assert_response :success
     assert_equal [log2.id], response.parsed_body["data"].map { |l| l["id"] }
 
@@ -109,15 +109,14 @@ class OrganizationAuditLogsTest < ActionDispatch::IntegrationTest
     assert_equal [log3.id, log1.id], response.parsed_body["data"].map { |l| l["id"] }
 
     # Filtro por actor_id
-    get organization_audit_logs_path(org), params: { actor_id: otro_actor.id }, headers: headers, as: :json
+    get organization_audit_logs_path(org), params: { actor_id: otro_actor.id }, headers: headers
     assert_response :success
     assert_equal [log2.id], response.parsed_body["data"].map { |l| l["id"] }
 
     # Filtro por from y to (ISO-8601)
     get organization_audit_logs_path(org),
       params: { from: "2026-03-11T00:00:00Z", to: "2026-03-11T23:59:59Z" },
-      headers: headers,
-      as: :json
+      headers: headers
     assert_response :success
     assert_equal [log2.id], response.parsed_body["data"].map { |l| l["id"] }
   end
@@ -126,11 +125,11 @@ class OrganizationAuditLogsTest < ActionDispatch::IntegrationTest
     org = create(:organization)
     _owner, headers = login_with_role(org, role: "owner")
 
-    get organization_audit_logs_path(org), params: { actor_id: "abc" }, headers: headers, as: :json
+    get organization_audit_logs_path(org), params: { actor_id: "abc" }, headers: headers
     assert_response :unprocessable_entity
     assert_equal "invalid_filter", response.parsed_body["code"]
 
-    get organization_audit_logs_path(org), params: { from: "fecha-mala" }, headers: headers, as: :json
+    get organization_audit_logs_path(org), params: { from: "fecha-mala" }, headers: headers
     assert_response :unprocessable_entity
     assert_equal "invalid_date_format", response.parsed_body["code"]
   end

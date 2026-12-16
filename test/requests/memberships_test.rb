@@ -216,7 +216,7 @@ class MembershipsTest < ActionDispatch::IntegrationTest
       create(:membership, user: create(:user, email: "pag_mem_#{i}@ejemplo.com"), organization: org, role: "member", state: "active")
     end
 
-    get organization_memberships_path(org), params: { page: 2, per_page: 2 }, headers: auth_headers, as: :json
+    get organization_memberships_path(org), params: { page: 2, per_page: 2 }, headers: auth_headers
     assert_response :success
 
     json = response.parsed_body
