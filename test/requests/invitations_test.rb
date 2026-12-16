@@ -23,11 +23,11 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     { "Authorization" => "Bearer #{@auth_token}" }
   end
 
-  test "owner puede crear invitación por email con rol" do
-    org = create(:organization)
+  test "owner puede crear invitación por email con rol y envía correo sin exponer token" do
+    org = create(:organization, name: "Org Invitación")
     login_as_owner(org)
 
-    assert_difference "Invitation.count", 1 do
+    assert_difference ["Invitation.count", "ActionMailer::Base.deliveries.size"], 1 do
       post organization_invitations_path(org), params: { email: "nuevo@ejemplo.com", role: "member" }, as: :json, headers: auth_headers
     end
 
@@ -36,6 +36,13 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     assert_equal "nuevo@ejemplo.com", json["email"]
     assert_equal "member", json["role"]
     assert_not_nil json["expires_at"]
+    assert_nil json["token"]
+    assert_nil json["raw_token"]
+
+    email = ActionMailer::Base.deliveries.last
+    assert_equal ["nuevo@ejemplo.com"], email.to
+    assert_includes email.subject, "Org Invitación"
+    assert_includes email.text_part.body.to_s, "/invitations/accept?token="
   end
 
   test "miembro no puede crear invitación" do
@@ -213,5 +220,93 @@ class InvitationsTest < ActionDispatch::IntegrationTest
     membresia.reload
     assert_equal "active", membresia.state
     assert_equal "admin", membresia.role
+  end
+
+  test "flujo completo: crear invitación envía correo y el usuario invitado acepta usando el token del email" do
+    org = create(:organization, name: "Equipo Alpha")
+    login_as_owner(org)
+    invitado = create(:user, email: "flujo_inv@ejemplo.com", password: "TestPassword123!", email_verified: true)
+
+    assert_difference "ActionMailer::Base.deliveries.size", 1 do
+      post organization_invitations_path(org), params: { email: invitado.email, role: "admin" }, as: :json, headers: auth_headers
+    end
+    assert_response :created
+
+    email = ActionMailer::Base.deliveries.last
+    raw_token = email.text_part.body.to_s[/\/invitations\/accept\?token=([^\s&]+)/, 1]
+    assert_not_nil raw_token
+    decoded_token = URI.decode_www_form_component(raw_token)
+
+    post auth_login_path, params: { email: invitado.email, password: "TestPassword123!" }, as: :json
+    assert_response :success
+    @auth_token = response.parsed_body["access_token"]
+
+    post accept_invitation_path(token: decoded_token), headers: auth_headers, as: :json
+    assert_response :success
+    assert_equal org.id, response.parsed_body["organization_id"]
+    assert_equal "admin", response.parsed_body["role"]
+
+    membership = org.memberships.find_by(user: invitado)
+    assert_not_nil membership
+    assert_equal "admin", membership.role
+    assert_equal "active", membership.state
+  end
+
+  test "no envía correo si la creación de invitación falla por validación o permisos" do
+    org = create(:organization)
+    login_as_owner(org)
+
+    assert_no_difference "ActionMailer::Base.deliveries.size" do
+      post organization_invitations_path(org), params: { email: "badrole@ejemplo.com", role: "superadmin" }, as: :json, headers: auth_headers
+    end
+    assert_response :unprocessable_entity
+    assert_equal "invalid_role", response.parsed_body["code"]
+
+    post organization_invitations_path(org), params: { email: "dupmail@ejemplo.com", role: "member" }, as: :json, headers: auth_headers
+    assert_response :created
+
+    assert_no_difference "ActionMailer::Base.deliveries.size" do
+      post organization_invitations_path(org), params: { email: "dupmail@ejemplo.com", role: "member" }, as: :json, headers: auth_headers
+    end
+    assert_response :unprocessable_entity
+    assert_equal "invitation_already_pending", response.parsed_body["code"]
+  end
+
+  test "listar invitaciones pendientes soporta paginación con headers estándar" do
+    org = create(:organization, plan: "pro")
+    owner = login_as_owner(org)
+    5.times do |i|
+      create(:invitation, organization: org, email: "pag_inv_#{i}@ejemplo.com", role: "member", invited_by: owner)
+    end
+
+    get organization_invitations_path(org), params: { page: 2, per_page: 2 }, headers: auth_headers, as: :json
+    assert_response :success
+
+    json = response.parsed_body
+    assert_kind_of Array, json
+    assert_equal 2, json.size
+    assert_equal "2", response.headers["X-Page"]
+    assert_equal "2", response.headers["X-Per-Page"]
+    assert_equal "5", response.headers["X-Total-Count"]
+    assert_equal "3", response.headers["X-Total-Pages"]
+  end
+
+  test "crear invitación respeta max_members contando miembros activos e invitaciones pendientes sin enviar correo" do
+    org = create(:organization, plan: "free")
+    owner = login_as_owner(org)
+    # 1 owner + 2 miembros activos + 2 invitaciones pendientes = 5 (límite del plan free)
+    2.times do |i|
+      create(:membership, user: create(:user, email: "seat_mem_#{i}@ejemplo.com"), organization: org, role: "member", state: "active")
+    end
+    2.times do |i|
+      create(:invitation, organization: org, email: "seat_inv_#{i}@ejemplo.com", role: "member", invited_by: owner)
+    end
+
+    assert_no_difference ["Invitation.count", "ActionMailer::Base.deliveries.size"] do
+      post organization_invitations_path(org), params: { email: "excedido@ejemplo.com", role: "member" }, as: :json, headers: auth_headers
+    end
+
+    assert_response :forbidden
+    assert_equal "plan_limit_exceeded", response.parsed_body["code"]
   end
 end

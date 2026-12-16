@@ -10,6 +10,7 @@ Rails.application.routes.draw do
 
   # Auth endpoints (JWT-based)
   namespace :auth do
+    get "me", to: "me#show"
     post "login", to: "sessions#login"
     post "refresh", to: "sessions#refresh"
     delete "logout", to: "sessions#logout"
@@ -29,6 +30,7 @@ Rails.application.routes.draw do
     post "leave", to: "organizations/memberships#leave", on: :member
     post "transfer_ownership", to: "organizations/memberships#transfer_ownership", on: :member
     resources :invitations, only: [:index, :create, :destroy], controller: "organizations/invitations"
+    resources :audit_logs, only: [:index], controller: "organizations/audit_logs"
     resources :settings, only: [:index, :show, :update], controller: "organizations/settings" do
       post "reset", on: :member
     end

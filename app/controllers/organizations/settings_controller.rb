@@ -13,7 +13,7 @@ class Organizations::SettingsController < ApplicationController
     end
 
     settings = @organization.settings.active.includes(:organization)
-    settings = settings.reject(&:secret?) unless @current_membership.admin?
+    settings = settings.reject(&:secret?) unless @current_membership.can?("settings:read_secrets")
     render json: settings.map { |s| setting_summary(s) }
   end
 
@@ -72,9 +72,7 @@ class Organizations::SettingsController < ApplicationController
   end
 
   def ensure_owner_or_admin
-    return if @current_membership&.admin?
-
-    render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
+    authorize!("settings:write")
   end
 
   def set_setting
@@ -92,9 +90,8 @@ class Organizations::SettingsController < ApplicationController
 
   def ensure_can_read_setting
     return unless @setting.secret?
-    return if @current_membership&.admin?
 
-    render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
+    authorize!("settings:read_secrets")
   end
 
   def coerce_and_validate(raw, expected_type)

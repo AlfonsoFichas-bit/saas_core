@@ -2,6 +2,8 @@
 
 module Organizations
   class InvitationsController < ApplicationController
+    include Paginatable
+
     before_action :set_organization, only: [:create, :index, :destroy]
     before_action :ensure_admin_or_owner, only: [:index, :create, :destroy]
     before_action :set_invitation, only: [:destroy]
@@ -31,12 +33,19 @@ module Organizations
         return
       end
 
+      unless @organization.within_limit?(:max_members, @organization.occupied_seats_count)
+        render_error("se alcanzó el límite de miembros del plan actual", status: :forbidden, code: "plan_limit_exceeded")
+        return
+      end
+
       invitation = @organization.invitations.create!(
         email: email,
         role: role,
         invited_by: current_user,
         expires_at: 72.hours.from_now
       )
+
+      InvitationMailer.invite(invitation: invitation, raw_token: invitation.raw_token).deliver_later
 
       render json: {
         id: invitation.id,
@@ -49,7 +58,7 @@ module Organizations
     end
 
     def index
-      invitations = @organization.invitations.pending.includes(:invited_by)
+      invitations, _meta = paginate(@organization.invitations.pending.includes(:invited_by).order(created_at: :desc, id: :desc))
       render json: invitations.map { |i| invitation_summary(i) }
     end
 
@@ -129,10 +138,15 @@ module Organizations
     end
 
     def ensure_admin_or_owner
-      @current_membership = current_user.memberships.active.find_by(organization: @organization, role: %w[owner admin])
-      return if @current_membership
+      @current_membership = current_user.memberships.active.find_by(organization: @organization)
+      permission = case action_name
+      when "index" then "invitations:read"
+      when "create" then "invitations:create"
+      when "destroy" then "invitations:revoke"
+      else "invitations:read"
+      end
 
-      render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
+      authorize!(permission)
     end
 
     def set_invitation

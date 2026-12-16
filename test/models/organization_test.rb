@@ -67,4 +67,59 @@ class OrganizationTest < ActiveSupport::TestCase
 
     assert_not org.has_multiple_owners?
   end
+
+  test "plan por defecto es free y rechaza planes inválidos" do
+    org = create(:organization)
+    assert_equal "free", org.plan
+
+    org.plan = "platinum"
+    assert_not org.valid?
+    assert_includes org.errors[:plan], "is not included in the list"
+  end
+
+  test "plan_limits, limit_for y entitlement? reflejan capacidades de cada plan" do
+    free_org = build(:organization, plan: "free")
+    assert_equal 5, free_org.limit_for(:max_members)
+    assert_equal 10, free_org.limit_for(:max_projects)
+    assert_equal 30, free_org.limit_for(:audit_logs_retention_days)
+    assert_not free_org.entitlement?(:webhooks_enabled)
+
+    pro_org = build(:organization, plan: "pro")
+    assert_equal 50, pro_org.limit_for(:max_members)
+    assert_equal 100, pro_org.limit_for(:max_projects)
+    assert_equal 365, pro_org.limit_for(:audit_logs_retention_days)
+    assert pro_org.entitlement?(:webhooks_enabled)
+
+    ent_org = build(:organization, plan: "enterprise")
+    assert_nil ent_org.limit_for(:max_members)
+    assert_nil ent_org.limit_for(:max_projects)
+    assert_nil ent_org.limit_for(:audit_logs_retention_days)
+    assert ent_org.entitlement?(:webhooks_enabled)
+  end
+
+  test "within_limit? valida cuotas finitas y permite ilimitado en enterprise" do
+    free_org = build(:organization, plan: "free")
+    assert free_org.within_limit?(:max_projects, 9)
+    assert_not free_org.within_limit?(:max_projects, 10)
+    assert_not free_org.within_limit?(:max_projects, 12)
+
+    ent_org = build(:organization, plan: "enterprise")
+    assert ent_org.within_limit?(:max_projects, 10_000)
+    assert ent_org.within_limit?(:max_members, 10_000)
+  end
+
+  test "occupied_seats_count suma membresías activas e invitaciones pendientes únicamente" do
+    org = create(:organization)
+    owner = create(:user)
+    create(:membership, user: owner, organization: org, role: "owner", state: "active")
+    create(:membership, user: create(:user), organization: org, role: "member", state: "active")
+    create(:membership, user: create(:user), organization: org, role: "member", state: "suspended")
+
+    create(:invitation, organization: org, email: "pendiente@ejemplo.com", role: "member", invited_by: owner)
+    create(:invitation, organization: org, email: "aceptada@ejemplo.com", role: "member", invited_by: owner, accepted_at: Time.current)
+    expirada = create(:invitation, organization: org, email: "expirada@ejemplo.com", role: "member", invited_by: owner)
+    expirada.update_columns(expires_at: 1.hour.ago)
+
+    assert_equal 3, org.occupied_seats_count
+  end
 end

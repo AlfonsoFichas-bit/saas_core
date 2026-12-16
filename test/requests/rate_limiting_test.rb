@@ -116,7 +116,7 @@ class RateLimitingTest < ActionDispatch::IntegrationTest
   end
 
   test "POST /organizations/:id/invitations limita por usuario autenticado" do
-    org = create(:organization)
+    org = create(:organization, plan: "pro")
     owner = create(:user, email: "rl_inv@ejemplo.com", password: "TestPassword123!", email_verified: true)
     create(:membership, user: owner, organization: org, role: "owner", state: "active")
     token = JwtAuthenticatable.encode_access_token(user: owner, organization_id: org.id)

@@ -208,4 +208,38 @@ class MembershipsTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal "member", membresia_viewer.reload.role
   end
+
+  test "listar miembros soporta paginación con headers estándar" do
+    org = create(:organization, plan: "pro")
+    login_as_owner(org)
+    4.times do |i|
+      create(:membership, user: create(:user, email: "pag_mem_#{i}@ejemplo.com"), organization: org, role: "member", state: "active")
+    end
+
+    get organization_memberships_path(org), params: { page: 2, per_page: 2 }, headers: auth_headers, as: :json
+    assert_response :success
+
+    json = response.parsed_body
+    assert_kind_of Array, json
+    assert_equal 2, json.size
+    assert_equal "2", response.headers["X-Page"]
+    assert_equal "2", response.headers["X-Per-Page"]
+    assert_equal "5", response.headers["X-Total-Count"]
+    assert_equal "3", response.headers["X-Total-Pages"]
+  end
+
+  test "no permite reactivar miembro suspendido si la organización alcanzó max_members" do
+    org = create(:organization, plan: "free")
+    login_as_owner(org)
+    # 1 owner + 4 miembros activos = 5 (límite del plan free)
+    4.times do |i|
+      create(:membership, user: create(:user, email: "activo_#{i}@ejemplo.com"), organization: org, role: "member", state: "active")
+    end
+    suspendido = create(:membership, user: create(:user, email: "susp@ejemplo.com"), organization: org, role: "member", state: "suspended")
+
+    patch organization_membership_path(org, suspendido), params: { state: "active" }, headers: auth_headers, as: :json
+    assert_response :forbidden
+    assert_equal "plan_limit_exceeded", response.parsed_body["code"]
+    assert_equal "suspended", suspendido.reload.state
+  end
 end

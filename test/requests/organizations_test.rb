@@ -160,4 +160,46 @@ class OrganizationsTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_equal ["Proyecto Org 2"], response.parsed_body.map { |p| p["name"] }
   end
+
+  test "listado, detalle y creación exponen plan y plan_limits" do
+    user = create(:user, password: "TestPassword123!", email_verified: true)
+    org = create(:organization, name: "Org Pro", plan: "pro")
+    create(:membership, user: user, organization: org, role: "owner", state: "active")
+    login(user)
+
+    get organizations_path, headers: auth_headers, as: :json
+    assert_response :success
+    assert_equal "pro", response.parsed_body.first["plan"]
+
+    get organization_path(org), headers: auth_headers, as: :json
+    assert_response :success
+    assert_equal "pro", response.parsed_body["plan"]
+    assert_equal 50, response.parsed_body.dig("plan_limits", "max_members")
+    assert_equal 100, response.parsed_body.dig("plan_limits", "max_projects")
+    assert_equal true, response.parsed_body.dig("plan_limits", "webhooks_enabled")
+  end
+
+  test "no permite cambiar el plan por mass-assignment al crear o actualizar organización" do
+    user = create(:user, password: "TestPassword123!", email_verified: true)
+    org = create(:organization, name: "Org Free", plan: "free")
+    create(:membership, user: user, organization: org, role: "owner", state: "active")
+    login(user)
+
+    post organizations_path,
+      params: { name: "Org Nueva", slug: "org-nueva-plan", plan: "enterprise" },
+      headers: auth_headers,
+      as: :json
+    assert_response :created
+    assert_equal "free", response.parsed_body["plan"]
+    assert_equal 10, response.parsed_body.dig("plan_limits", "max_projects")
+    assert_equal "free", Organization.find(response.parsed_body["id"]).plan
+
+    patch organization_path(org),
+      params: { name: "Org Free Editada", plan: "enterprise" },
+      headers: auth_headers,
+      as: :json
+    assert_response :success
+    assert_equal "free", response.parsed_body["plan"]
+    assert_equal "free", org.reload.plan
+  end
 end

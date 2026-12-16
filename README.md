@@ -147,6 +147,7 @@ curl -X GET http://localhost:3000/organizations \
 
 | Método | Endpoint | Descripción | Autenticación |
 |--------|----------|-------------|---------------|
+| GET | /auth/me | Perfil del usuario actual, organización activa y permisos RBAC | Sí (Bearer) |
 | POST | /auth/register | Registrar usuario | No |
 | POST | /auth/login | Iniciar sesión | No |
 | DELETE | /auth/logout | Cerrar sesión (revocar refresh token) | Sí (Bearer) |
@@ -187,6 +188,36 @@ curl -X GET http://localhost:3000/organizations \
 | GET | /organizations/:id/settings/:key | Detalle de un setting | Cualquier miembro |
 | PATCH | /organizations/:id/settings/:key | Actualizar un setting | owner/admin |
 | POST | /organizations/:id/settings/:key/reset | Resetear a valor por defecto | owner/admin |
+| GET | /organizations/:id/audit_logs | Consultar logs de auditoría paginados (filtros: `event`, `actor_id`, `from`, `to`, `page`, `per_page`) | owner/admin |
+
+## Paginación
+
+Los listados `GET /projects`, `GET /organizations/:id/memberships`, `GET /organizations/:id/invitations` y `GET /organizations/:id/audit_logs` soportan paginación mediante query params:
+
+- `page`: número de página (default `1`, mínimo `1`).
+- `per_page`: registros por página (default `25`, máximo `100`).
+
+Todas las respuestas paginadas incluyen los headers estándar:
+
+- `X-Page`
+- `X-Per-Page`
+- `X-Total-Count`
+- `X-Total-Pages`
+
+Los listados existentes (`projects`, `memberships`, `invitations`) mantienen su respuesta como array JSON para preservar compatibilidad hacia atrás; `audit_logs` devuelve `{ data, meta }`.
+
+## Planes y cuotas (`entitlements`)
+
+Cada organización cuenta con una columna `plan` de solo lectura vía API (`free` por defecto, `pro`, `enterprise`), lista para conectarse a un proveedor de billing sin permitir auto-escalado por `mass-assignment`.
+
+| Plan | `max_members` | `max_projects` | `audit_logs_retention_days` | `webhooks_enabled` |
+|------|---------------|----------------|-----------------------------|--------------------|
+| `free` | 5 | 10 | 30 | `false` |
+| `pro` | 50 | 100 | 365 | `true` |
+| `enterprise` | ilimitado (`null`) | ilimitado (`null`) | ilimitado (`null`) | `true` |
+
+- `GET /organizations/:id`, `POST /organizations` y `GET /auth/me` exponen `plan` y `plan_limits`.
+- Al superar `max_projects` al crear un proyecto (`POST /projects`, excluyendo soft-deleted) o `max_members` al invitar (`POST /organizations/:id/invitations`) o reactivar un miembro suspendido (`PATCH /organizations/:id/memberships/:id`), la API responde `403 Forbidden` con `code: "plan_limit_exceeded"`.
 
 ## Contrato de errores
 
@@ -240,22 +271,25 @@ La aplicación está preparada para desplegarse con Kamal (incluido en el Gemfil
 ├── app/
 │   ├── controllers/
 │   │   ├── auth/
+│   │   │   ├── me_controller.rb          # Perfil, org activa, plan y permisos
 │   │   │   ├── sessions_controller.rb    # Login, refresh, logout
 │   │   │   ├── registrations_controller.rb # Registro
-│   │   │   ├── passwords_controller.rb   # Reset de contraseña
+│   │   │   ├── passwords_controller.rb   # Reset y cambio de contraseña
 │   │   │   ├── verifications_controller.rb # Verificación de email
 │   │   │   └── unlocks_controller.rb     # Desbloqueo de cuenta
 │   │   ├── organizations_controller.rb
 │   │   ├── organizations/
 │   │   │   ├── memberships_controller.rb
 │   │   │   ├── invitations_controller.rb
-│   │   │   └── settings_controller.rb
+│   │   │   ├── settings_controller.rb
+│   │   │   └── audit_logs_controller.rb
 │   │   ├── projects_controller.rb
-│   │   └── application_controller.rb     # JWT authentication
+│   │   └── application_controller.rb     # JWT auth, RBAC y rescue_from
 │   ├── models/
 │   │   ├── user.rb
-│   │   ├── organization.rb
+│   │   ├── organization.rb               # Planes y cuotas (entitlements)
 │   │   ├── membership.rb
+│   │   ├── permissions.rb                # Matriz RBAC centralizada
 │   │   ├── invitation.rb
 │   │   ├── project.rb
 │   │   ├── organization_setting.rb
@@ -263,9 +297,11 @@ La aplicación está preparada para desplegarse con Kamal (incluido en el Gemfil
 │   │   ├── refresh_token.rb
 │   │   └── password_history.rb
 │   ├── mailers/
-│   │   └── authentication_mailer.rb
+│   │   ├── authentication_mailer.rb
+│   │   └── invitation_mailer.rb
 │   └── controllers/concerns/
-│       └── jwt_authenticatable.rb
+│       ├── jwt_authenticatable.rb
+│       └── paginatable.rb
 ├── config/
 │   ├── initializers/
 │   │   ├── rack_attack.rb       # Rate limiting

@@ -1,0 +1,18 @@
+Hola <%= @invitation.email %>,
+
+<% if @invited_by.present? -%>
+<%= @invited_by.email %> te ha invitado a unirte a la organización <%= @organization.name %> con el rol de <%= @invitation.role %>.
+<% else -%>
+Has sido invitado a unirte a la organización <%= @organization.name %> con el rol de <%= @invitation.role %>.
+<% end -%>
+
+Para aceptar la invitación, abre el siguiente enlace:
+
+<%= @accept_url %>
+
+Esta invitación expira el <%= @invitation.expires_at.utc.strftime("%Y-%m-%d %H:%M UTC") %> (72 horas).
+
+Si no esperabas esta invitación, puedes ignorar este mensaje.
+
+Saludos,
+El equipo de <%= default_url_options[:host] %>

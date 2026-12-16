@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_14_000001) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_16_000001) do
   create_table "audit_logs", force: :cascade do |t|
     t.integer "actor_id"
     t.integer "organization_id"
@@ -70,10 +70,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_14_000001) do
     t.string "name", null: false
     t.string "slug", null: false
     t.string "timezone", default: "UTC", null: false
+    t.string "plan", default: "free", null: false
     t.datetime "deleted_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.index ["deleted_at"], name: "index_organizations_on_deleted_at"
+    t.index ["plan"], name: "index_organizations_on_plan"
     t.index ["slug"], name: "index_organizations_on_slug", unique: true
   end
 

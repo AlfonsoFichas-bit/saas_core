@@ -79,4 +79,21 @@ class MembershipTest < ActiveSupport::TestCase
     assert_not admin.can_assign_role?("admin")
     assert_not admin.can_assign_role?("owner")
   end
+
+  test "can? y permissions delegan en RBAC centralizado y niegan membresías suspendidas" do
+    org = create(:organization)
+    owner = create(:membership, organization: org, role: "owner", state: "active")
+    admin = create(:membership, organization: org, role: "admin", state: "active")
+    suspended_owner = create(:membership, organization: org, role: "owner", state: "suspended")
+    member = create(:membership, organization: org, role: "member", state: "active")
+
+    assert owner.can?("organizations:delete")
+    assert admin.can?("audit_logs:read")
+    assert_not admin.can?("organizations:delete")
+    assert_includes admin.permissions, "projects:create"
+
+    assert_equal [], suspended_owner.permissions
+    assert_not suspended_owner.can?("organizations:read")
+    assert_not suspended_owner.can_manage?(member)
+  end
 end

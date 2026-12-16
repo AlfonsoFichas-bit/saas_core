@@ -19,6 +19,10 @@ class Membership < ApplicationRecord
   after_commit :audit_update, on: :update
   after_commit :audit_destroy, on: :destroy
 
+  def active?
+    state == "active"
+  end
+
   def owner?
     role == "owner"
   end
@@ -35,7 +39,20 @@ class Membership < ApplicationRecord
     role == "viewer"
   end
 
+  def permissions
+    return [] unless active?
+
+    Permissions.for_role(role)
+  end
+
+  def can?(permission)
+    return false unless active?
+
+    Permissions.allowed?(role, permission)
+  end
+
   def can_manage?(other_membership)
+    return false unless active?
     return false if other_membership.nil? || self == other_membership
     return false unless organization_id == other_membership.organization_id
 

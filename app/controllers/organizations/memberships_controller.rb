@@ -2,13 +2,15 @@
 
 module Organizations
   class MembershipsController < ApplicationController
+    include Paginatable
+
     before_action :set_organization
     before_action :ensure_membership_in_org
     before_action :set_membership, only: [:update, :destroy]
     before_action :ensure_can_manage, only: [:update, :destroy]
 
     def index
-      memberships = @organization.memberships.active.includes(:user)
+      memberships, _meta = paginate(@organization.memberships.active.includes(:user).order(:created_at, :id))
       render json: memberships.map { |m| membership_summary(m) }
     end
 
@@ -32,6 +34,11 @@ module Organizations
 
       if params[:state].present? && !Membership::STATES.include?(params[:state])
         render_error("estado inválido", status: :unprocessable_entity, code: "invalid_state")
+        return
+      end
+
+      if params[:state] == "active" && !@membership.active? && !@organization.within_limit?(:max_members, @organization.occupied_seats_count)
+        render_error("se alcanzó el límite de miembros del plan actual", status: :forbidden, code: "plan_limit_exceeded")
         return
       end
 
@@ -68,10 +75,7 @@ module Organizations
     end
 
     def transfer_ownership
-      unless @current_membership.owner?
-        render_error("no eres el owner actual", status: :forbidden, code: "owner_required")
-        return
-      end
+      return unless authorize!("memberships:transfer_ownership", message: "no eres el owner actual", code: "owner_required")
 
       new_owner_membership = @organization.memberships.active.find_by(user_id: params[:new_owner_id], role: "admin")
       unless new_owner_membership
@@ -124,7 +128,7 @@ module Organizations
     end
 
     def ensure_can_manage
-      return if @current_membership&.can_manage?(@membership)
+      return if @current_membership&.can?("memberships:manage") && @current_membership.can_manage?(@membership)
 
       render_error("no puedes gestionar esta membresía", status: :forbidden, code: "membership_management_forbidden")
     end

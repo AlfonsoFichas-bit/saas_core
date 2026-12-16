@@ -1,13 +1,15 @@
 # frozen_string_literal: true
 
 class ProjectsController < ApplicationController
+  include Paginatable
+
   before_action :require_current_organization
   before_action :ensure_membership
   before_action :ensure_owner_or_admin, only: [:create, :update, :destroy]
   before_action :set_project, only: [:show, :update, :destroy]
 
   def index
-    projects = Current.organization.projects.not_deleted
+    projects, _meta = paginate(Current.organization.projects.not_deleted.order(created_at: :desc, id: :desc))
     render json: projects.map { |p| project_summary(p) }
   end
 
@@ -16,6 +18,11 @@ class ProjectsController < ApplicationController
   end
 
   def create
+    unless Current.organization.within_limit?(:max_projects, Current.organization.projects.not_deleted.count)
+      render_error("se alcanzó el límite de proyectos del plan actual", status: :forbidden, code: "plan_limit_exceeded")
+      return
+    end
+
     project = Current.organization.projects.new(project_params)
 
     if project.save
@@ -55,9 +62,14 @@ class ProjectsController < ApplicationController
   end
 
   def ensure_owner_or_admin
-    return if @current_membership&.admin?
+    permission = case action_name
+    when "create" then "projects:create"
+    when "update" then "projects:update"
+    when "destroy" then "projects:delete"
+    else "projects:read"
+    end
 
-    render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
+    authorize!(permission)
   end
 
   def project_params

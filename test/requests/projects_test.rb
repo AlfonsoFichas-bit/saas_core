@@ -250,4 +250,54 @@ class ProjectsTest < ActionDispatch::IntegrationTest
     assert_response :forbidden
     assert_equal "organization_membership_invalid", response.parsed_body["code"]
   end
+
+  test "listar proyectos soporta paginación con headers estándar manteniendo array JSON" do
+    org = create(:organization)
+    login_as_owner(org)
+    5.times { |i| create(:project, organization: org, name: "Proyecto #{i + 1}") }
+
+    get projects_path, params: { page: 2, per_page: 2 }, headers: auth_headers, as: :json
+    assert_response :success
+
+    json = response.parsed_body
+    assert_kind_of Array, json
+    assert_equal 2, json.size
+    assert_equal "2", response.headers["X-Page"]
+    assert_equal "2", response.headers["X-Per-Page"]
+    assert_equal "5", response.headers["X-Total-Count"]
+    assert_equal "3", response.headers["X-Total-Pages"]
+  end
+
+  test "crear proyecto respeta max_projects del plan actual y no cuenta soft-deleted" do
+    org = create(:organization, plan: "free")
+    login_as_owner(org)
+
+    10.times { |i| create(:project, organization: org, name: "Proyecto #{i + 1}") }
+
+    assert_no_difference "Project.count" do
+      post projects_path, params: { name: "Proyecto 11", status: "active" }, headers: auth_headers, as: :json
+    end
+    assert_response :forbidden
+    assert_equal "plan_limit_exceeded", response.parsed_body["code"]
+
+    # Al hacer soft-delete de un proyecto, libera un cupo
+    org.projects.first.soft_delete!
+
+    assert_difference "Project.count", 1 do
+      post projects_path, params: { name: "Proyecto Permitido", status: "active" }, headers: auth_headers, as: :json
+    end
+    assert_response :created
+  end
+
+  test "plan enterprise no bloquea la creación de proyectos más allá del límite free" do
+    org = create(:organization, plan: "enterprise")
+    login_as_owner(org)
+
+    10.times { |i| create(:project, organization: org, name: "Ent #{i + 1}") }
+
+    assert_difference "Project.count", 1 do
+      post projects_path, params: { name: "Ent 11", status: "active" }, headers: auth_headers, as: :json
+    end
+    assert_response :created
+  end
 end

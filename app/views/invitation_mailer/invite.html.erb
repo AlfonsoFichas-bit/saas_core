@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta content="text/html; charset=UTF-8" http-equiv="Content-Type" />
+    <style>
+      body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+      .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+      .button { display: inline-block; padding: 12px 24px; background-color: #2563eb; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; }
+      .footer { margin-top: 30px; font-size: 12px; color: #666; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <h2>Invitación a <%= @organization.name %></h2>
+      <p>Hola <%= @invitation.email %>,</p>
+      <% if @invited_by.present? %>
+        <p><%= @invited_by.email %> te ha invitado a unirte a la organización <strong><%= @organization.name %></strong> con el rol de <strong><%= @invitation.role %></strong>.</p>
+      <% else %>
+        <p>Has sido invitado a unirte a la organización <strong><%= @organization.name %></strong> con el rol de <strong><%= @invitation.role %></strong>.</p>
+      <% end %>
+      <p style="text-align: center; margin: 30px 0;">
+        <a href="<%= @accept_url %>" class="button">Aceptar invitación</a>
+      </p>
+      <p>Esta invitación expira el <%= @invitation.expires_at.utc.strftime("%Y-%m-%d %H:%M UTC") %> (72 horas).</p>
+      <p>Si no esperabas esta invitación, puedes ignorar este mensaje.</p>
+      <div class="footer">
+        <p>Saludos,<br>El equipo de <%= default_url_options[:host] %></p>
+      </div>
+    </div>
+  </body>
+</html>

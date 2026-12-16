@@ -78,15 +78,11 @@ class OrganizationsController < ApplicationController
   end
 
   def ensure_owner_or_admin
-    return if @current_membership&.admin?
-
-    render_error("se requiere ser admin o owner", status: :forbidden, code: "admin_required")
+    authorize!("organizations:update")
   end
 
   def ensure_owner
-    return if @current_membership&.owner?
-
-    render_error("se requiere ser owner", status: :forbidden, code: "owner_required")
+    authorize!("organizations:delete")
   end
 
   def organization_params
@@ -99,6 +95,7 @@ class OrganizationsController < ApplicationController
       name: org.name,
       slug: org.slug,
       timezone: org.timezone,
+      plan: org.plan,
       role: current_user.membership_for(org)&.role
     }
   end
@@ -109,6 +106,8 @@ class OrganizationsController < ApplicationController
       name: org.name,
       slug: org.slug,
       timezone: org.timezone,
+      plan: org.plan,
+      plan_limits: org.plan_limits,
       members_count: org.memberships.active.count,
       role: current_user.membership_for(org)&.role
     }
